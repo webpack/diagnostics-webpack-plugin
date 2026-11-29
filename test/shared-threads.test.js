@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { lintFilesWith as eslintWith } from "../src/checks/eslint-worker.js";
 import { lintFilesWith as stylelintWith } from "../src/checks/stylelint-worker.js";
@@ -33,7 +33,8 @@ function stubCompiler() {
         return {
           async run(method, ...args) {
             calls.push([method, ...args]);
-            const entry = await import(path);
+            // a URL, not a path: on Windows `D:\…` reads as a URL scheme
+            const entry = await import(pathToFileURL(path).href);
 
             return entry[method](...args);
           },
