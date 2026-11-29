@@ -9,7 +9,7 @@ import { lintFilesWith as eslintWith } from "../src/checks/eslint-worker.js";
 import { lintFilesWith as stylelintWith } from "../src/checks/stylelint-worker.js";
 import { getLoadedStylelint } from "../src/checks/stylelint.js";
 import { forRun } from "../src/checks/worker-runs.js";
-import { createPool } from "../src/threads.js";
+import { countThreads, createPool } from "../src/threads.js";
 import { toPosixPath } from "../src/utils.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -119,43 +119,48 @@ describe("webpack's shared threads", () => {
     }
   });
 
-  it("asks each compiler for its own threads when Stylelint is cached across them", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stylelint-shared-"));
-    const big = toPosixPath(join(dir, "big.scss"));
-    const stylelintPath = join(here, "stylelint/mock/stylelint-recorder");
-    const first = stubCompiler();
-    const second = stubCompiler();
+  it(
+    "asks each compiler for its own threads when Stylelint is cached across them",
+    // one thread is all a host with two CPUs or fewer gets, and Stylelint then lints here
+    { skip: countThreads(2) < 2 && "needs more than two CPUs" },
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "stylelint-shared-"));
+      const big = toPosixPath(join(dir, "big.scss"));
+      const stylelintPath = join(here, "stylelint/mock/stylelint-recorder");
+      const first = stubCompiler();
+      const second = stubCompiler();
 
-    writeFileSync(big, `/* ${"x".repeat(3 * 1024 * 1024)} */\n`);
+      writeFileSync(big, `/* ${"x".repeat(3 * 1024 * 1024)} */\n`);
 
-    const options = { threads: 2, stylelintPath };
-    const loaded = getLoadedStylelint(
-      "across-compilers",
-      options,
-      first.compiler,
-    );
-
-    try {
-      await loaded.lintFiles([big]);
-      await loaded.cleanup();
-      assert.strictEqual(first.calls.length, 1);
-
-      // same key and options: the cached context, but the second compiler's pool
-      const again = getLoadedStylelint(
+      const options = { threads: 2, stylelintPath };
+      const loaded = getLoadedStylelint(
         "across-compilers",
         options,
-        second.compiler,
+        first.compiler,
       );
 
-      assert.strictEqual(again, loaded);
-      await again.lintFiles([big]);
-      assert.strictEqual(first.calls.length, 1);
-      assert.strictEqual(second.calls.length, 1);
-    } finally {
-      await loaded.cleanup();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      try {
+        await loaded.lintFiles([big]);
+        await loaded.cleanup();
+        assert.strictEqual(first.calls.length, 1);
+
+        // same key and options: the cached context, but the second compiler's pool
+        const again = getLoadedStylelint(
+          "across-compilers",
+          options,
+          second.compiler,
+        );
+
+        assert.strictEqual(again, loaded);
+        await again.lintFiles([big]);
+        assert.strictEqual(first.calls.length, 1);
+        assert.strictEqual(second.calls.length, 1);
+      } finally {
+        await loaded.cleanup();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("falls back to jest-worker on a webpack without compiler.worker()", async () => {
     const pool = createPool(
