@@ -35,6 +35,19 @@ export function getStylelint(): Promise<Stylelint>;
  */
 export function lintFiles(files: string | string[]): Promise<Reported[]>;
 /**
+ * Lints on a thread of webpack's shared pool, which is handed the setup with
+ * each call rather than once at its start.
+ * @param {number} run the run that handed the call over
+ * @param {[Options, Partial<StylelintOptions>]} setupArgs what `setup` is handed on a jest-worker thread
+ * @param {string | string[]} files files
+ * @returns {Promise<Reported[]>} results
+ */
+export function lintFilesWith(
+  run: number,
+  setupArgs: [Options, Partial<StylelintOptions>],
+  files: string | string[],
+): Promise<Reported[]>;
+/**
  * @param {Options} options the worker options
  * @param {Partial<StylelintOptions>} stylelintOptions the stylelint options
  */

@@ -49,7 +49,7 @@ function getSchemas() {
 /** @typedef {import("../options.js").CheckOptions} Options */
 /** @typedef {{ lint: (options: StylelintOptions) => Promise<LinterResult>, formatters: { [key: string]: Formatter } }} Stylelint */
 /** @typedef {(files: string | string[]) => Promise<LintResult[]>} LintTask */
-/** @typedef {{ getStylelint: () => Promise<Stylelint>, lintFiles: LintTask, cleanup: () => Promise<void>, threads: number }} Loaded */
+/** @typedef {{ getStylelint: () => Promise<Stylelint>, lintFiles: LintTask, cleanup: () => Promise<void>, threads: number, useCompiler?: (compiler: import("../threads.js").ThreadsCompiler) => void }} Loaded */
 /** @typedef {{ [file: string]: LintResult }} LintResultMap */
 /** @typedef {{ [ruleName: string]: Partial<RuleMeta> }} RuleMetadata */
 /** @typedef {LintResult & { ruleMetadata?: RuleMetadata }} Reported */
@@ -173,11 +173,20 @@ function loadStylelintThreaded(cacheKey, poolSize, options, compiler) {
 
       return pool ? pool.lintFiles(list) : local.lintFiles(list);
     },
+    useCompiler: (next) => {
+      // The context is cached across compilers; a shared pool belongs to
+      // the compiler that made it and ends when that compiler closes.
+      if (next === compiler) return;
+      compiler = next;
+      if (pool && pool.shared) pool = undefined;
+    },
     cleanup: async () => {
       // webpack's threads outlive the run, so a later batch big enough is
-      // spread over them again; ending the pool only starts a new run.
+      // spread over them again; ending the pool only starts a new run, and
+      // the next batch asks the compiler of its own run for the threads.
       if (pool && pool.shared) {
         await pool.end();
+        pool = undefined;
         return;
       }
 
@@ -251,6 +260,8 @@ function getLoadedStylelint(key, options, compiler) {
       poolSize > 1
         ? loadStylelintThreaded(cacheKey, poolSize, options, compiler)
         : loadStylelint(options);
+  } else if (cache[cacheKey].useCompiler) {
+    cache[cacheKey].useCompiler(compiler);
   }
 
   return cache[cacheKey];

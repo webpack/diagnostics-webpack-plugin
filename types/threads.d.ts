@@ -7,6 +7,23 @@ export type Worker = JestWorker & {
 export type Pool = {
   lintFiles: LintTask;
   end: () => Promise<void>;
+  shared: boolean;
+};
+/**
+ * What the plugin reads of webpack's shared thread pool, `compiler.worker()`;
+ * a webpack without it has none, so it is optional. Its calls answer with
+ * whatever the worker entry returned, results of a check here.
+ */
+export type ThreadsCompiler = {
+  watchMode?: boolean;
+  worker?: (
+    workerPath: string,
+    options?: {
+      numWorkers?: number;
+    },
+  ) => {
+    run: (method: string, ...args: EXPECTED_ANY[]) => Promise<EXPECTED_ANY>;
+  };
 };
 export type Solo = {
   lintFiles: () => Promise<EXPECTED_ANY>;
@@ -17,7 +34,13 @@ export type EXPECTED_ANY = any;
 /** @typedef {import("./checks/index.js").CheckResult} CheckResult */
 /** @typedef {(files: string[]) => Promise<CheckResult[]>} LintTask */
 /** @typedef {JestWorker & { lintFiles: LintTask }} Worker */
-/** @typedef {{ lintFiles: LintTask, end: () => Promise<void> }} Pool */
+/** @typedef {{ lintFiles: LintTask, end: () => Promise<void>, shared: boolean }} Pool */
+/**
+ * What the plugin reads of webpack's shared thread pool, `compiler.worker()`;
+ * a webpack without it has none, so it is optional. Its calls answer with
+ * whatever the worker entry returned, results of a check here.
+ * @typedef {{ watchMode?: boolean, worker?: (workerPath: string, options?: { numWorkers?: number }) => { run: (method: string, ...args: EXPECTED_ANY[]) => Promise<EXPECTED_ANY> } }} ThreadsCompiler
+ */
 /** @typedef {{ lintFiles: () => Promise<EXPECTED_ANY>, end: () => Promise<void> }} Solo */
 /**
  * How many threads the user asked for, as a count. A check is spread over one
@@ -31,15 +54,24 @@ export function countThreads(threads: CheckOptions["threads"]): number;
 /**
  * A pool of workers running a check's own worker entry. The plugin owns the
  * pool so that every check is spread the same way, whatever it lints.
+ *
+ * On a webpack with `compiler.worker()` the pool is webpack's outside watch
+ * mode: the threads are shared with webpack's other work, so the check
+ * starts none of its own. A thread then keeps one linter per run (see
+ * `lintFilesWith` in the worker entries), which `end()` retires by starting a
+ * new run, so a configuration changed between runs is read again as it is
+ * when the workers are started anew.
  * @param {string} source the check's worker entry
  * @param {number} size how many workers to run
  * @param {unknown[]} setupArgs what the entry needs to load its tool
+ * @param {ThreadsCompiler=} compiler the compiler whose threads to use, when it has them
  * @returns {Pool | null} the pool, or nothing when the setup cannot be handed over
  */
 export function createPool(
   source: string,
   size: number,
   setupArgs: unknown[],
+  compiler?: ThreadsCompiler | undefined,
 ): Pool | null;
 /**
  * One worker running a check's own worker entry, for a check whose work cannot

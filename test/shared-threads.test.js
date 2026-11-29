@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { lintFilesWith as eslintWith } from "../src/checks/eslint-worker.js";
 import { lintFilesWith as stylelintWith } from "../src/checks/stylelint-worker.js";
+import { getLoadedStylelint } from "../src/checks/stylelint.js";
 import { forRun } from "../src/checks/worker-runs.js";
 import { createPool } from "../src/threads.js";
+import { toPosixPath } from "../src/utils.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const eslintEntry = fileURLToPath(
@@ -112,6 +116,44 @@ describe("webpack's shared threads", () => {
       assert.deepStrictEqual(asked, []);
     } finally {
       await pool.end();
+    }
+  });
+
+  it("asks each compiler for its own threads when Stylelint is cached across them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stylelint-shared-"));
+    const big = toPosixPath(join(dir, "big.scss"));
+    const stylelintPath = join(here, "stylelint/mock/stylelint-recorder");
+    const first = stubCompiler();
+    const second = stubCompiler();
+
+    writeFileSync(big, `/* ${"x".repeat(3 * 1024 * 1024)} */\n`);
+
+    const options = { threads: 2, stylelintPath };
+    const loaded = getLoadedStylelint(
+      "across-compilers",
+      options,
+      first.compiler,
+    );
+
+    try {
+      await loaded.lintFiles([big]);
+      await loaded.cleanup();
+      assert.strictEqual(first.calls.length, 1);
+
+      // same key and options: the cached context, but the second compiler's pool
+      const again = getLoadedStylelint(
+        "across-compilers",
+        options,
+        second.compiler,
+      );
+
+      assert.strictEqual(again, loaded);
+      await again.lintFiles([big]);
+      assert.strictEqual(first.calls.length, 1);
+      assert.strictEqual(second.calls.length, 1);
+    } finally {
+      await loaded.cleanup();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
