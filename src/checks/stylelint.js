@@ -49,7 +49,7 @@ function getSchemas() {
 /** @typedef {import("../options.js").CheckOptions} Options */
 /** @typedef {{ lint: (options: StylelintOptions) => Promise<LinterResult>, formatters: { [key: string]: Formatter } }} Stylelint */
 /** @typedef {(files: string | string[]) => Promise<LintResult[]>} LintTask */
-/** @typedef {{ getStylelint: () => Promise<Stylelint>, lintFiles: LintTask, cleanup: () => Promise<void>, threads: number }} Loaded */
+/** @typedef {{ getStylelint: () => Promise<Stylelint>, lintFiles: LintTask, cleanup: () => Promise<void>, threads: number, useCompiler?: (compiler: import("../threads.js").ThreadsCompiler) => void }} Loaded */
 /** @typedef {{ [file: string]: LintResult }} LintResultMap */
 /** @typedef {{ [ruleName: string]: Partial<RuleMeta> }} RuleMetadata */
 /** @typedef {LintResult & { ruleMetadata?: RuleMetadata }} Reported */
@@ -138,9 +138,10 @@ function sizeOf(files) {
  * @param {string} cacheKey the key the loaded stylelint is cached under
  * @param {number} poolSize number of workers
  * @param {Options} options options
+ * @param {import("../threads.js").ThreadsCompiler} compiler the compiler whose threads to use, when it has them
  * @returns {Loaded} loaded stylelint
  */
-function loadStylelintThreaded(cacheKey, poolSize, options) {
+function loadStylelintThreaded(cacheKey, poolSize, options, compiler) {
   const source = fileURLToPath(import.meta.resolve("./stylelint-worker.js"));
   const local = loadStylelint(options);
   /**
@@ -162,15 +163,33 @@ function loadStylelintThreaded(cacheKey, poolSize, options) {
       // Stylelint threads nothing of its own, so the plugin's pool runs it —
       // the same pool every check that cannot thread itself is spread over.
       if (pool === undefined) {
-        pool = createPool(source, poolSize, [
-          options,
-          getStylelintOptions(options),
-        ]);
+        pool = createPool(
+          source,
+          poolSize,
+          [options, getStylelintOptions(options)],
+          compiler,
+        );
       }
 
       return pool ? pool.lintFiles(list) : local.lintFiles(list);
     },
+    useCompiler: (next) => {
+      // The context is cached across compilers; a shared pool belongs to
+      // the compiler that made it and ends when that compiler closes.
+      if (next === compiler) return;
+      compiler = next;
+      if (pool && pool.shared) pool = undefined;
+    },
     cleanup: async () => {
+      // webpack's threads outlive the run, so a later batch big enough is
+      // spread over them again; ending the pool only starts a new run, and
+      // the next batch asks the compiler of its own run for the threads.
+      if (pool && pool.shared) {
+        await pool.end();
+        pool = undefined;
+        return;
+      }
+
       cache[cacheKey] = local;
       context.lintFiles = (files) => local.lintFiles(files);
 
@@ -229,17 +248,20 @@ async function loadFormatter(stylelint, formatter) {
  * worker pool the previous run started.
  * @param {string | undefined} key a cache key
  * @param {Options} options options
+ * @param {import("../threads.js").ThreadsCompiler} compiler the compiler whose threads to use, when it has them
  * @returns {Loaded} loaded stylelint
  */
-function getLoadedStylelint(key, options) {
+function getLoadedStylelint(key, options, compiler) {
   const cacheKey = getCacheKey(key, options);
   const poolSize = countThreads(options.threads);
 
   if (!cache[cacheKey]) {
     cache[cacheKey] =
       poolSize > 1
-        ? loadStylelintThreaded(cacheKey, poolSize, options)
+        ? loadStylelintThreaded(cacheKey, poolSize, options, compiler)
         : loadStylelint(options);
+  } else if (cache[cacheKey].useCompiler) {
+    cache[cacheKey].useCompiler(compiler);
   }
 
   return cache[cacheKey];
@@ -249,8 +271,8 @@ function getLoadedStylelint(key, options) {
  * @param {CheckContext} context check context
  * @returns {Promise<CheckInstance>} stylelint check
  */
-async function create({ key, options }) {
-  const loaded = getLoadedStylelint(key, options);
+async function create({ key, options, compilation }) {
+  const loaded = getLoadedStylelint(key, options, compilation.compiler);
 
   /** @type {LintResult[]} */
   let lastResults = [];

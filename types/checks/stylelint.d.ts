@@ -39,6 +39,7 @@ export type Loaded = {
   lintFiles: LintTask;
   cleanup: () => Promise<void>;
   threads: number;
+  useCompiler?: (compiler: import("../threads.js").ThreadsCompiler) => void;
 };
 export type LintResultMap = {
   [file: string]: LintResult;
@@ -54,11 +55,13 @@ export type Reported = LintResult & {
  * worker pool the previous run started.
  * @param {string | undefined} key a cache key
  * @param {Options} options options
+ * @param {import("../threads.js").ThreadsCompiler} compiler the compiler whose threads to use, when it has them
  * @returns {Loaded} loaded stylelint
  */
 export function getLoadedStylelint(
   key: string | undefined,
   options: Options,
+  compiler: import("../threads.js").ThreadsCompiler,
 ): Loaded;
 /**
  * @param {Options} options options
@@ -71,4 +74,8 @@ export function getStylelintOptions(
  * @param {CheckContext} context check context
  * @returns {Promise<CheckInstance>} stylelint check
  */
-declare function create({ key, options }: CheckContext): Promise<CheckInstance>;
+declare function create({
+  key,
+  options,
+  compilation,
+}: CheckContext): Promise<CheckInstance>;
