@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+### Minor Changes
+
+- Run ESLint and Stylelint on webpack's shared threads (`compiler.worker()`) in a single build when webpack provides it; watch mode keeps `jest-worker`. (by [@alexander-akait](https://github.com/alexander-akait) in [#404](https://github.com/webpack/diagnostics-webpack-plugin/pull/404))
+
 ## 1.1.4
 
 ### Patch Changes
