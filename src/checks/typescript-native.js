@@ -358,6 +358,33 @@ async function changesSince(native) {
 }
 
 /**
+ * Whether a project was left without a file that appeared and its config file
+ * covers. The native compiler matches the path it is told against `include`
+ * rather than reading the folder again, and can miss one that way.
+ * @param {Native} native the client, with the snapshot that was told
+ * @param {string[]} created the files it was told appeared
+ * @returns {Promise<boolean>} whether one is missing
+ */
+async function misses(native, created) {
+  if (created.length === 0) return false;
+
+  for (const file of native.open) {
+    const { fileNames } = await native.api.parseConfigFile(file);
+    const covered = new Set(fileNames.map(keyOf));
+    const { parsedCommandLine } = native.snapshot.getConfiguredProject(file);
+    const held = new Set(parsedCommandLine.fileNames.map(keyOf));
+
+    if (
+      created.some((one) => covered.has(keyOf(one)) && !held.has(keyOf(one)))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Options as `tsc` takes them on its command line, or nothing where one of
  * them can only be written in a config file.
  * @param {{ [option: string]: EXPECTED_ANY }} options the options
@@ -697,6 +724,18 @@ async function checkOnce(native, options, compiler) {
       })
     : await native.api.createSnapshot(changes);
   native.open = open;
+
+  if (await misses(native, seen.created)) {
+    const told = native.snapshot;
+
+    native.snapshot = await told.update({
+      ...changes,
+      fileNotifications: { invalidateAll: true },
+      ensurePrograms: true,
+    });
+    await told.dispose();
+  }
+
   native.missed.clear();
 
   for (const file of seen.deleted) native.told.delete(keyOf(file));

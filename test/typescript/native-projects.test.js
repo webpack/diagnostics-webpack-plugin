@@ -585,6 +585,68 @@ describe("typescript 7 projects", () => {
     }
   });
 
+  it("should check a new file however `include` covers it", async () => {
+    const loaded = await loadNative(typescriptPath);
+
+    /** A compiler that does not match a file it is told of to `include`. */
+    class Unmatched extends loaded.API {
+      async createSnapshot(params) {
+        const snapshot = await super.createSnapshot(params);
+        const update = snapshot.update.bind(snapshot);
+
+        snapshot.update = ({ fileNotifications, ...rest }) =>
+          update({
+            ...rest,
+            fileNotifications: fileNotifications.invalidateAll
+              ? fileNotifications
+              : { ...fileNotifications, created: [] },
+          });
+
+        return snapshot;
+      }
+    }
+
+    for (const API of [loaded.API, Unmatched]) {
+      // eslint-disable-next-line no-template-curly-in-string
+      for (const include of ["src", "src/**/*.ts", "${configDir}/src/**/*"]) {
+        rmSync(join(context, "src"), { force: true, recursive: true });
+        write({
+          "tsconfig.json": {
+            compilerOptions: { strict: true },
+            include: [include],
+          },
+          "src/good.ts": "export const good: number = 1;\n",
+        });
+
+        const options = { context, configFile: join(context, "tsconfig.json") };
+        const native = startNative({ ...loaded, API }, options);
+
+        try {
+          await checkNative(native, options, {});
+          write({ "src/wrong.ts": "export const wrong: string = 1;\n" });
+
+          const { diagnostics } = await checkNative(native, options, {
+            modifiedFiles: new Set([join(context, "src")]),
+          });
+          const { parsedCommandLine } = native.snapshot.getConfiguredProject(
+            options.configFile,
+          );
+          const { fileNames } = await native.api.parseConfigFile(
+            options.configFile,
+          );
+
+          assert.deepStrictEqual(
+            diagnostics.map(({ code }) => code),
+            ["TS2322"],
+            `${API.name}, ${include}: holds ${parsedCommandLine.fileNames}, covers ${fileNames}`,
+          );
+        } finally {
+          await stopNative(native);
+        }
+      }
+    }
+  });
+
   it("should tell the next run what changed before one that failed", async () => {
     write({
       "tsconfig.json": { compilerOptions: { strict: true }, include: ["src"] },
