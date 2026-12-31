@@ -199,15 +199,13 @@ function writing(options) {
     return { compilerOptions, keeps: () => true };
   }
 
-  const suffixes =
+  // An `.mts` is declared in a `.d.mts`, and a `.cts` in a `.d.cts`.
+  const kept =
     mode === "write-dts"
-      ? [".tsbuildinfo", ".d.ts", ".d.ts.map"]
-      : [".tsbuildinfo"];
+      ? /\.(?:tsbuildinfo|d\.[cm]?ts(?:\.map)?)$/u
+      : /\.tsbuildinfo$/u;
 
-  return {
-    compilerOptions,
-    keeps: (file) => suffixes.some((suffix) => file.endsWith(suffix)),
-  };
+  return { compilerOptions, keeps: (file) => kept.test(file) };
 }
 
 /**

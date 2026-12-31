@@ -15,6 +15,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import {
+  checkNative,
+  loadNative,
+  startNative,
+  stopNative,
+} from "../../src/checks/typescript-native.js";
+
 import pack from "./utils/pack.js";
 
 const require = createRequire(import.meta.url);
@@ -488,6 +495,91 @@ describe("typescript 7 projects", () => {
         }
       });
     });
+  });
+
+  it("should write the declarations of every kind of module", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { module: "nodenext", outDir: "dist", rootDir: "src" },
+        include: ["src"],
+      },
+      "src/a.mts": "export const a: number = 1;\n",
+      "src/b.ts": "export const b: number = 1;\n",
+      "src/c.cts": "export const c: number = 1;\n",
+    });
+
+    for (const compiler of [typescriptPath, "typescript"]) {
+      rmSync(join(context, "dist"), { force: true, recursive: true });
+
+      assert.strictEqual(
+        await report({ typescriptPath: compiler, mode: "write-dts" }),
+        "",
+      );
+      assert.deepStrictEqual(
+        readdirSync(join(context, "dist"), { recursive: true })
+          .filter((file) => file.includes(".d."))
+          .toSorted(),
+        ["a.d.mts", "b.d.ts", "c.d.cts"],
+      );
+    }
+  });
+
+  it("should not report JavaScript a state is written of as written over", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { allowJs: true, tsBuildInfoFile: "state/kept" },
+        include: ["index.js", "good.ts"],
+      },
+      "good.ts": "export const good: number = 1;\n",
+    });
+
+    assert.strictEqual(await report({ mode: "write-tsbuildinfo" }), "");
+    assert.ok(existsSync(join(context, "state/kept")));
+  });
+
+  it("should tell the next run what changed before one that failed", async () => {
+    write({
+      "tsconfig.json": { compilerOptions: { strict: true }, include: ["src"] },
+      "src/gone.ts": "export const gone: string = 1;\n",
+      "src/good.ts": "export const good: number = 1;\n",
+    });
+
+    const options = { context, configFile: join(context, "tsconfig.json") };
+    const native = startNative(await loadNative(typescriptPath), options);
+
+    try {
+      const reported = async () => {
+        const { diagnostics } = await checkNative(native, options, {});
+
+        return diagnostics.map(({ file }) => file.split("/").pop()).toSorted();
+      };
+
+      assert.deepStrictEqual(await reported(), ["gone.ts"]);
+
+      rmSync(join(context, "src/gone.ts"));
+      write({
+        "src/good.ts": "export const good: number = '';\n",
+        "src/wrong.ts": "export const wrong: string = 1;\n",
+      });
+      await assert.rejects(
+        checkNative(
+          native,
+          { ...options, build: true, mode: "write-tsbuildinfo" },
+          {
+            modifiedFiles: new Set([
+              join(context, "src"),
+              join(context, "src/good.ts"),
+            ]),
+            removedFiles: new Set([join(context, "src/gone.ts")]),
+          },
+        ),
+        /cannot be used with `build`/u,
+      );
+
+      assert.deepStrictEqual(await reported(), ["good.ts", "wrong.ts"]);
+    } finally {
+      await stopNative(native);
+    }
   });
 
   it("should follow a watched solution as it changes", async () => {

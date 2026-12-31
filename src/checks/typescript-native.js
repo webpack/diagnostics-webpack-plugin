@@ -31,9 +31,10 @@ import {
  */
 /**
  * A client of the native compiler and what it last saw of the project: the
- * files its programs hold, the ones it was told appeared, the config files it was handed in place of the ones
+ * files its programs hold, the ones it was told appeared, what changed since it
+ * last looked and whether that is gone, the config files it was handed in place of the ones
  * on disk with what those are wrong about, and the projects it has open.
- * @typedef {{ loaded: EXPECTED_ANY, api: EXPECTED_ANY, snapshot: EXPECTED_ANY, files: Set<string>, told: Set<string>, layered: Map<string, NativeDiagnostic[]>, open: string[], turn: Promise<void> }} Native
+ * @typedef {{ loaded: EXPECTED_ANY, api: EXPECTED_ANY, snapshot: EXPECTED_ANY, files: Set<string>, told: Set<string>, missed: Map<string, boolean>, layered: Map<string, NativeDiagnostic[]>, open: string[], turn: Promise<void> }} Native
  */
 
 const nodeRequire = createRequire(import.meta.url);
@@ -274,34 +275,51 @@ async function emit(program, keeps) {
 }
 
 /**
- * Tells the native compiler what changed since it last looked: webpack knows,
- * so nothing has to be read again to find out. The exception is a file that
- * appeared, which webpack answers for with the folder it is in.
+ * Notes what webpack saw change. It says so once, so this is kept until the
+ * native compiler was told of it: a run can fail before it gets there.
  * @param {Native} native the client and what it last saw
  * @param {EXPECTED_ANY} compiler the compiler the check runs for
+ * @returns {void}
+ */
+function note(native, compiler) {
+  for (const path of compiler.modifiedFiles || []) {
+    native.missed.set(path, false);
+  }
+
+  for (const path of compiler.removedFiles || []) {
+    native.missed.set(path, true);
+  }
+}
+
+/**
+ * What the native compiler is to be told changed since it last looked: webpack
+ * knows, so nothing has to be read again to find out. The exception is a file
+ * that appeared, which webpack answers for with the folder it is in.
+ * @param {Native} native the client and what it last saw
  * @returns {Promise<{ changed: string[], created: string[], deleted: string[] }>} the changes, in the shape `fileNotifications` takes
  */
-async function changesSince(native, compiler) {
+async function changesSince(native) {
   /** @type {string[]} */
   const changed = [];
+  /** @type {Set<string>} */
+  const created = new Set();
   /** @type {string[]} */
-  const created = [];
-  const deleted = [...(compiler.removedFiles || [])];
+  const deleted = [];
 
   /**
-   * @param {string} file a file that is there now
+   * @param {string} file a file
+   * @returns {boolean} whether the compiler knows of it
    */
-  const appeared = (file) => {
-    if (native.files.has(keyOf(file)) || native.told.has(keyOf(file))) return;
+  const known = (file) =>
+    native.files.has(keyOf(file)) || native.told.has(keyOf(file));
 
-    native.told.add(keyOf(file));
-    created.push(file);
-  };
+  for (const [path, gone] of native.missed) {
+    if (gone) {
+      deleted.push(path);
+      continue;
+    }
 
-  for (const file of deleted) native.told.delete(keyOf(file));
-
-  for (const path of compiler.modifiedFiles || []) {
-    if (native.files.has(keyOf(path)) || native.told.has(keyOf(path))) {
+    if (known(path)) {
       changed.push(path);
       continue;
     }
@@ -310,7 +328,7 @@ async function changesSince(native, compiler) {
     const stat = statSync(path, { throwIfNoEntry: false });
 
     if (stat && stat.isFile()) {
-      appeared(path);
+      created.add(path);
     } else if (stat && stat.isDirectory()) {
       const entries = await readdir(path, {
         recursive: true,
@@ -318,8 +336,10 @@ async function changesSince(native, compiler) {
       });
 
       for (const entry of entries) {
-        if (entry.isFile() && SCRIPT.test(entry.name)) {
-          appeared(join(entry.parentPath, entry.name));
+        const file = join(entry.parentPath, entry.name);
+
+        if (entry.isFile() && SCRIPT.test(entry.name) && !known(file)) {
+          created.add(file);
         }
       }
     }
@@ -329,7 +349,7 @@ async function changesSince(native, compiler) {
   // includes: a file it has yet to see is only told apart by that.
   return {
     changed: changed.map(toPosixPath),
-    created: created.map(toPosixPath),
+    created: [...created].map(toPosixPath),
     deleted: deleted.map(toPosixPath),
   };
 }
@@ -603,6 +623,8 @@ async function argumentsFor(
  * @returns {Promise<Found>} what it found, and what it read to find it
  */
 async function checkOnce(native, options, compiler) {
+  note(native, compiler);
+
   const configFile = findConfigFile(options);
 
   if (!existsSync(configFile)) {
@@ -616,7 +638,12 @@ async function checkOnce(native, options, compiler) {
     };
   }
 
-  const { compilerOptions, keeps } = writing(options);
+  // The state is written by `tsc`, so the API is left with nothing to write.
+  const { compilerOptions, keeps } = writing(
+    options.mode === "write-tsbuildinfo"
+      ? { ...options, mode: "readonly" }
+      : options,
+  );
   const writes = Boolean(
     options.mode ? options.mode !== "readonly" : options.build,
   );
@@ -650,6 +677,10 @@ async function checkOnce(native, options, compiler) {
     overrides,
     semantic: kinds.semantic,
   });
+  // Nothing is known to have changed for the first snapshot, which reads all.
+  const seen = previous
+    ? await changesSince(native)
+    : { changed: [], created: [], deleted: [] };
   const running = args && runTsc(native, configFile, args);
 
   native.snapshot = previous
@@ -657,12 +688,16 @@ async function checkOnce(native, options, compiler) {
         ...changes,
         // One the solution no longer references.
         closeProjects: native.open.filter((file) => !open.includes(file)),
-        fileNotifications: await changesSince(native, compiler),
+        fileNotifications: seen,
         // Brought up to date now rather than on the first question asked.
         ensurePrograms: true,
       })
     : await native.api.createSnapshot(changes);
   native.open = open;
+  native.missed.clear();
+
+  for (const file of seen.deleted) native.told.delete(keyOf(file));
+  for (const file of seen.created) native.told.add(keyOf(file));
 
   if (previous) await previous.dispose();
 
@@ -686,7 +721,10 @@ async function checkOnce(native, options, compiler) {
 
     if (writes) {
       // Built by `tsc -b`, a solution is written already.
-      if (!options.build || !failing) {
+      if (
+        options.mode !== "write-tsbuildinfo" &&
+        (!options.build || !failing)
+      ) {
         found.push(...(await emit(program, keeps)));
       }
 
@@ -757,6 +795,7 @@ function startNative(loaded, options) {
     snapshot: undefined,
     files: new Set(),
     told: new Set(),
+    missed: new Map(),
     layered: new Map(),
     open: [],
     turn: Promise.resolve(),

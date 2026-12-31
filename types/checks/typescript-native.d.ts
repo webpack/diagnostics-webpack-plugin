@@ -31,7 +31,8 @@ export type Found = {
 };
 /**
  * A client of the native compiler and what it last saw of the project: the
- * files its programs hold, the ones it was told appeared, the config files it was handed in place of the ones
+ * files its programs hold, the ones it was told appeared, what changed since it
+ * last looked and whether that is gone, the config files it was handed in place of the ones
  * on disk with what those are wrong about, and the projects it has open.
  */
 export type Native = {
@@ -40,6 +41,7 @@ export type Native = {
   snapshot: EXPECTED_ANY;
   files: Set<string>;
   told: Set<string>;
+  missed: Map<string, boolean>;
   layered: Map<string, NativeDiagnostic[]>;
   open: string[];
   turn: Promise<void>;
