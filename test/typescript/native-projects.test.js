@@ -8,6 +8,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -644,6 +645,91 @@ describe("typescript 7 projects", () => {
           await stopNative(native);
         }
       }
+    }
+  });
+
+  it("should report what `tsc` names in another way than the API does", async () => {
+    write({
+      "real/tsconfig.json": {
+        compilerOptions: { strict: true },
+        include: ["src"],
+      },
+      "real/src/wrong.ts": "export const wrong: string = 1;\n",
+      // Names a file that is no part of the project.
+      "tsc.js":
+        'console.log("elsewhere.ts(1,1): error TS2322: Wrong.");\nprocess.exitCode = 2;\n',
+    });
+    // Deeper than the project, so that a path relative to it leads elsewhere.
+    mkdirSync(join(context, "some/where"), { recursive: true });
+    symlinkSync(
+      join(context, "real"),
+      join(context, "some/where/link"),
+      "junction",
+    );
+
+    const loaded = await loadNative(typescriptPath);
+    const real = join(context, "real");
+    const options = { context: real, configFile: join(real, "tsconfig.json") };
+    const { PWD } = process.env;
+
+    try {
+      // What a shell leaves behind that went to the project through a link.
+      process.env.PWD = join(context, "some/where/link");
+
+      for (const tsc of [loaded.tsc, join(context, "tsc.js")]) {
+        const native = startNative({ ...loaded, tsc }, options);
+
+        try {
+          const { diagnostics } = await checkNative(native, options, {});
+
+          assert.deepStrictEqual(
+            diagnostics.map(({ code }) => code),
+            ["TS2322"],
+            tsc,
+          );
+        } finally {
+          await stopNative(native);
+        }
+      }
+    } finally {
+      if (PWD === undefined) delete process.env.PWD;
+      else process.env.PWD = PWD;
+    }
+  });
+
+  it("should not say a file is gone that is there again after a failed run", async () => {
+    write({
+      "tsconfig.json": { compilerOptions: { strict: true }, include: ["src"] },
+      "src/back.ts": "export const back: string = 1;\n",
+      "src/good.ts": "export const good: number = 1;\n",
+    });
+
+    const options = { context, configFile: join(context, "tsconfig.json") };
+    const native = startNative(await loadNative(typescriptPath), options);
+    const back = join(context, "src/back.ts");
+
+    try {
+      await checkNative(native, options, {});
+      rmSync(back);
+      await assert.rejects(
+        checkNative(
+          native,
+          { ...options, build: true, mode: "write-tsbuildinfo" },
+          { removedFiles: new Set([back]) },
+        ),
+      );
+      write({ "src/back.ts": "export const back: string = 1;\n" });
+
+      const { diagnostics } = await checkNative(native, options, {
+        modifiedFiles: new Set([join(context, "src")]),
+      });
+
+      assert.deepStrictEqual(
+        diagnostics.map(({ code }) => code),
+        ["TS2322"],
+      );
+    } finally {
+      await stopNative(native);
     }
   });
 

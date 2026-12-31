@@ -314,7 +314,10 @@ async function changesSince(native) {
     native.files.has(keyOf(file)) || native.told.has(keyOf(file));
 
   for (const [path, gone] of native.missed) {
-    if (gone) {
+    const stat = statSync(path, { throwIfNoEntry: false });
+
+    // Noted by a run that failed, it can be there again by now.
+    if (gone && !stat) {
       deleted.push(path);
       continue;
     }
@@ -325,8 +328,6 @@ async function changesSince(native) {
     }
 
     // Gone again, where there is nothing, which is what `removedFiles` says.
-    const stat = statSync(path, { throwIfNoEntry: false });
-
     if (stat && stat.isFile()) {
       created.add(path);
     } else if (stat && stat.isDirectory()) {
@@ -431,7 +432,13 @@ function runTsc(native, configFile, args) {
     execFile(
       process.execPath,
       [native.loaded.tsc, ...args, "--pretty", "false"],
-      { cwd, maxBuffer: Infinity, windowsHide: true },
+      {
+        cwd,
+        // Which `tsc` names files from, where it is a link to the same folder.
+        env: { ...process.env, PWD: cwd },
+        maxBuffer: Infinity,
+        windowsHide: true,
+      },
       (error, stdout) => {
         /** @type {Set<string>} */
         const files = new Set();
@@ -743,7 +750,25 @@ async function checkOnce(native, options, compiler) {
 
   if (previous) await previous.dispose();
 
-  const failing = await running;
+  let failing = await running;
+
+  // An error of a file no project holds is one that would be left out, so
+  // what `tsc` said is only gone by where all of it can be found.
+  if (failing && failing.size > 0) {
+    /** @type {Set<string>} */
+    const held = new Set();
+
+    for (const file of open) {
+      const { program } = native.snapshot.getConfiguredProject(file);
+
+      for (const path of await program.getSourceFileNames()) {
+        held.add(keyOf(path));
+      }
+    }
+
+    if ([...failing].some((file) => !held.has(file))) failing = undefined;
+  }
+
   /** @type {NativeDiagnostic[]} */
   const found = [];
   /** @type {Set<string>} */
