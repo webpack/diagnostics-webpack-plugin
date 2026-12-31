@@ -423,9 +423,9 @@ function toArguments(options) {
  * @returns {Promise<Set<string> | undefined>} the files it found an error in, or nothing where it did not say
  */
 function runTsc(native, configFile, args) {
-  // TODO: ask the API alone once it reads and writes a `.tsbuildinfo` and an
-  // updated snapshot keeps what a change does not reach. To be reported to
-  // microsoft/TypeScript.
+  // TODO in the next major release: ask the API alone, if TypeScript lets it
+  // read and write a `.tsbuildinfo` and an updated snapshot keeps what a change
+  // does not reach by then. To be reported to microsoft/TypeScript.
   const cwd = dirname(configFile);
 
   return new Promise((settle) => {
@@ -592,9 +592,10 @@ async function argumentsFor(
   const onlyState = mode === "write-tsbuildinfo";
 
   if (build) {
-    // TODO: build through the API once `createBuildOrchestrator` is public,
-    // for `write-tsbuildinfo`, overridden options and watch rebuilds as well.
-    // To be reported to microsoft/TypeScript.
+    // TODO in the next major release: build through the API, if
+    // `createBuildOrchestrator` is public by then, for `write-tsbuildinfo`,
+    // overridden options and watch rebuilds as well. To be reported to
+    // microsoft/TypeScript.
     if (onlyState) {
       throw new Error(
         'TypeScript 7 builds a solution with its declarations, so `mode: "write-tsbuildinfo"` cannot be used with `build` under it: use `mode: "write-dts"`, which writes both.',
@@ -634,6 +635,8 @@ async function argumentsFor(
 
   // `tsc` reads a referenced project through declarations that may not have
   // been written, where the API reads its sources.
+  // TODO in the next major release: keep a state for these as well, if the API
+  // can write one by then.
   if (!args || (projectReferences && projectReferences.length > 0)) {
     if (!onlyState) return undefined;
 
@@ -750,6 +753,9 @@ async function checkOnce(native, options, compiler) {
   for (const file of seen.deleted) native.told.delete(keyOf(file));
   for (const file of seen.created) native.told.add(keyOf(file));
 
+  // TODO in the next major release: ask the API alone, if it keeps a state by
+  // then. `tsc` and the API read the files each on their own, so an error saved
+  // between the two reads is left out until the rebuild that save starts.
   let failing = await running;
 
   // An error of a file no project holds is one that would be left out, so
