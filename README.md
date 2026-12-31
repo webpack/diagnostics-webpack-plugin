@@ -1374,6 +1374,8 @@ line and column.
    npm install diagnostics-webpack-plugin --save-dev
    ```
 
+   <!-- TODO: drop this step once `ts-loader` turns `transpileOnly` on for this plugin as well. To be reported to TypeStrong/ts-loader. -->
+
 3. **Set `transpileOnly: true` on `ts-loader`.** `ts-loader` turns it on by
    itself when it sees `ForkTsCheckerWebpackPlugin` in the config, so a config
    that never wrote it starts type checking the whole program inside the build

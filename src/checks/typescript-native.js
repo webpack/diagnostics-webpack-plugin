@@ -366,6 +366,9 @@ function toArguments(options) {
  * @returns {Promise<Set<string> | undefined>} the files it found an error in, or nothing where it did not say
  */
 function runTsc(native, configFile, args) {
+  // TODO: ask the API alone once it reads and writes a `.tsbuildinfo` and an
+  // updated snapshot keeps what a change does not reach. To be reported to
+  // microsoft/TypeScript.
   const cwd = dirname(configFile);
 
   return new Promise((settle) => {
@@ -526,6 +529,9 @@ async function argumentsFor(
   const onlyState = mode === "write-tsbuildinfo";
 
   if (build) {
+    // TODO: build through the API once `createBuildOrchestrator` is public,
+    // for `write-tsbuildinfo`, overridden options and watch rebuilds as well.
+    // To be reported to microsoft/TypeScript.
     if (onlyState) {
       throw new Error(
         'TypeScript 7 builds a solution with its declarations, so `mode: "write-tsbuildinfo"` cannot be used with `build` under it: use `mode: "write-dts"`, which writes both.',
