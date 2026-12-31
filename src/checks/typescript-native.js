@@ -325,7 +325,13 @@ async function changesSince(native, compiler) {
     }
   }
 
-  return { changed, created, deleted };
+  // Spelled with forward slashes, as the compiler spells what a config file
+  // includes: a file it has yet to see is only told apart by that.
+  return {
+    changed: changed.map(toPosixPath),
+    created: created.map(toPosixPath),
+    deleted: deleted.map(toPosixPath),
+  };
 }
 
 /**
@@ -382,7 +388,7 @@ function runTsc(native, configFile, args) {
 
         for (const line of stdout.split(/\r?\n/u)) {
           // What a message goes on to say is indented under it.
-          if (!/^\S.*error TS\d+:/u.test(line)) continue;
+          if (!/^(?:\S.*)?error TS\d+:/u.test(line)) continue;
 
           const placed = /^(.+?)\(\d+,\d+\): error TS\d+:/u.exec(line);
 

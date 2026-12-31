@@ -322,6 +322,19 @@ describe("typescript 7 projects", () => {
     }
   });
 
+  it("should report an error of no file next to one of a file", async () => {
+    write({
+      // Without a library, the global types are missing from the program.
+      "tsconfig.json": { compilerOptions: { noLib: true }, include: ["*.ts"] },
+      "wrong.ts": "export const wrong: string = 1;\n",
+    });
+
+    const found = await report();
+
+    assert.match(found, /error TS2318: Cannot find global type 'Array'/u);
+    assert.match(found, /wrong\.ts:1:14 - error TS2322/u);
+  });
+
   it("should check without a state where a command line cannot say the options", async () => {
     write({
       "tsconfig.json": { include: ["*.ts"] },
@@ -440,17 +453,36 @@ describe("typescript 7 projects", () => {
     });
 
     let written = false;
+    /** What webpack said of each build, to tell a missed file by. */
+    const builds = [];
 
     await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`not reported after ${JSON.stringify(builds)}`));
+      }, 20000);
+
       watch = start().watch({}, (err, stats) => {
         if (err) {
+          clearTimeout(timer);
           reject(err);
-        } else if (!written) {
+
+          return;
+        }
+
+        const { compiler, contextDependencies } = stats.compilation;
+
+        builds.push({
+          modified: [...(compiler.modifiedFiles || [])],
+          watched: [...contextDependencies],
+        });
+
+        if (!written) {
           written = true;
           setTimeout(() => {
             write({ "src/wrong.ts": "export const wrong: string = 1;\n" });
           }, 500);
         } else if (stats.hasErrors()) {
+          clearTimeout(timer);
           assert.match(stats.compilation.errors[0].message, /wrong\.ts/u);
           resolve();
         }
