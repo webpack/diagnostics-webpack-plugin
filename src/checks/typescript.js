@@ -93,6 +93,8 @@ function createNative({ options, compilation }, id, loaded) {
   let read = [];
   /** @type {string[]} */
   let directories = [];
+  /** @type {string[]} */
+  let writes = [];
   let checked = false;
 
   return {
@@ -105,6 +107,7 @@ function createNative({ options, compilation }, id, loaded) {
 
       read = found.files;
       directories = found.directories;
+      writes = found.writes;
 
       return found.diagnostics;
     },
@@ -113,6 +116,9 @@ function createNative({ options, compilation }, id, loaded) {
     },
     readDirectories() {
       return directories;
+    },
+    writesTo() {
+      return writes;
     },
     async getResults(results) {
       return results;

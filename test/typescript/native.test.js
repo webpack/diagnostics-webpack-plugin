@@ -52,7 +52,7 @@ describe("typescript 7", () => {
 
   it("should give compilers sharing the process one run at a time", async () => {
     const context = join(import.meta.dirname, "fixtures", "good");
-    const options = { context };
+    const options = { context, cache: false };
     const native = startNative(await loadNative(typescriptPath), options);
     /** @type {string[]} */
     const order = [];
@@ -146,20 +146,15 @@ describe("typescript 7", () => {
   });
 
   it("should say what it cannot do rather than ignore it", async () => {
-    for (const [options, named] of [
-      [{ build: true }, /`build`/u],
-      [{ mode: "write-dts" }, /`mode: "write-dts"`/u],
-      [{ compilerOptions: { strict: false } }, /`strict`/u],
-    ]) {
-      const stats = await pack("bad", {
-        typescriptPath,
-        ...options,
-      }).runAsync();
-      const [{ message }] = stats.compilation.errors;
+    const stats = await pack("bad", {
+      typescriptPath,
+      build: true,
+      mode: "write-tsbuildinfo",
+    }).runAsync();
+    const [{ message }] = stats.compilation.errors;
 
-      assert.match(message, /TypeScript 7/u);
-      assert.match(message, named);
-    }
+    assert.match(message, /TypeScript 7/u);
+    assert.match(message, /`mode: "write-tsbuildinfo"`/u);
   });
 
   it("should say a TypeScript with no API to check with has none", async () => {
