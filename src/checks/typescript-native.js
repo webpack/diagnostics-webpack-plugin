@@ -338,9 +338,12 @@ async function changesSince(native) {
       for (const entry of entries) {
         const file = join(entry.parentPath, entry.name);
 
-        if (entry.isFile() && SCRIPT.test(entry.name) && !known(file)) {
-          created.add(file);
-        }
+        if (!entry.isFile() || !SCRIPT.test(entry.name)) continue;
+
+        // One that appeared can have been read before it was all written, and
+        // the rest of it is told as a change to the folder as well.
+        if (native.told.has(keyOf(file))) changed.push(file);
+        else if (!known(file)) created.add(file);
       }
     }
   }
@@ -711,6 +714,8 @@ async function checkOnce(native, options, compiler) {
   /** @type {Set<string>} */
   const written = new Set();
 
+  const before = native.files;
+
   native.files = new Set();
 
   for (const file of open) {
@@ -741,6 +746,9 @@ async function checkOnce(native, options, compiler) {
 
     for (const path of [...(await program.getSourceFileNames()), ...configs]) {
       native.files.add(keyOf(path));
+
+      // One the compiler came upon itself appeared as much as one it was told.
+      if (previous && !before.has(keyOf(path))) native.told.add(keyOf(path));
     }
 
     for (const path of [...configs, ...parsedCommandLine.fileNames]) {

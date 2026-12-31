@@ -478,7 +478,12 @@ describe("typescript 7 projects", () => {
 
         const { compiler, contextDependencies } = stats.compilation;
 
+        const wrong = join(context, "src/wrong.ts");
+
         builds.push({
+          at: Date.now(),
+          size: existsSync(wrong) ? statSync(wrong).size : undefined,
+          errors: stats.compilation.errors.map(({ message }) => message),
           modified: [...(compiler.modifiedFiles || [])],
           watched: [...contextDependencies],
         });
@@ -535,6 +540,49 @@ describe("typescript 7 projects", () => {
 
     assert.strictEqual(await report({ mode: "write-tsbuildinfo" }), "");
     assert.ok(existsSync(join(context, "state/kept")));
+  });
+
+  it("should read again a file it first saw while it was being written", async () => {
+    write({
+      "tsconfig.json": { compilerOptions: { strict: true }, include: ["src"] },
+      "src/good.ts": "export const good: number = 1;\n",
+    });
+
+    const options = { context, configFile: join(context, "tsconfig.json") };
+    const native = startNative(await loadNative(typescriptPath), options);
+    const seen = (...paths) => ({
+      modifiedFiles: new Set(paths.map((path) => join(context, path))),
+    });
+
+    try {
+      await checkNative(native, options, {});
+
+      // Told of by its folder, and come upon with the config file read again.
+      for (const [file, first] of [
+        ["src/told.ts", "src"],
+        ["src/found.ts", "tsconfig.json"],
+      ]) {
+        write({
+          [file]: "",
+          "tsconfig.json": {
+            compilerOptions: { strict: true, noUnusedLocals: first !== "src" },
+            include: ["src"],
+          },
+        });
+        await checkNative(native, options, seen(first));
+        write({ [file]: "export const wrong: string = 1;\n" });
+
+        // It is under no watch of its own yet, so its folder is what changed.
+        const { diagnostics } = await checkNative(native, options, seen("src"));
+
+        assert.ok(
+          diagnostics.some((one) => one.file.endsWith(file)),
+          file,
+        );
+      }
+    } finally {
+      await stopNative(native);
+    }
   });
 
   it("should tell the next run what changed before one that failed", async () => {
