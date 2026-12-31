@@ -1,0 +1,379 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import pack from "./utils/pack.js";
+
+const require = createRequire(import.meta.url);
+// TypeScript 7, installed beside the TypeScript the rest of the suite runs on.
+const typescriptPath = dirname(require.resolve("typescript7/package.json"));
+
+const composite = {
+  composite: true,
+  strict: true,
+  target: "es2022",
+  module: "preserve",
+  outDir: "dist",
+  rootDir: "src",
+  skipLibCheck: true,
+};
+
+describe("typescript 7 projects", () => {
+  let context;
+  let watch;
+
+  /**
+   * @param {{ [file: string]: string | object }} files what to write, by path
+   */
+  const write = (files) => {
+    for (const [file, content] of Object.entries(files)) {
+      const path = join(context, file);
+
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        typeof content === "string" ? content : JSON.stringify(content),
+      );
+    }
+  };
+
+  const writeSolution = () => {
+    write({
+      "tsconfig.json": {
+        files: [],
+        references: [{ path: "./lib" }, { path: "./app/tsconfig.json" }],
+      },
+      "lib/tsconfig.json": { compilerOptions: composite, include: ["src"] },
+      "lib/src/index.ts": "export const shared: number = 1;\n",
+      "app/tsconfig.json": {
+        compilerOptions: composite,
+        include: ["src/**/*"],
+        references: [{ path: "../lib" }],
+      },
+      "app/src/index.ts":
+        'import { shared } from "../../lib/src/index.js";\n\nexport const wrong: string = shared;\n',
+    });
+  };
+
+  const start = (options = {}) =>
+    pack(
+      "good",
+      { typescriptPath, ...options },
+      { context, output: { path: join(context, "bundle") } },
+    );
+
+  /**
+   * @param {object=} options options of the check
+   * @returns {Promise<string>} what it reported, without color
+   */
+  const report = async (options) => {
+    const { compilation } = await start(options).runAsync();
+
+    return [...compilation.errors, ...compilation.warnings]
+      .map(({ message }) => message.replaceAll(/\u001B\[\d+m/gu, ""))
+      .join("\n");
+  };
+
+  beforeEach(() => {
+    context = realpathSync.native(mkdtempSync(join(tmpdir(), "typescript-7-")));
+    write({ "index.js": "export default 1;\n" });
+  });
+
+  afterEach(async () => {
+    if (watch) {
+      await new Promise((resolve) => {
+        watch.close(resolve);
+      });
+      watch = undefined;
+    }
+
+    rmSync(context, { force: true, recursive: true });
+  });
+
+  it("should override what the config file sets", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { strict: true, skipLibCheck: true },
+        include: ["*.ts"],
+      },
+      "loose.ts": "export function same(value) {\n  return value;\n}\n",
+    });
+
+    assert.match(await report(), /TS7006/u);
+    // Next to the options of the check, and under `compilerOptions`.
+    assert.strictEqual(await report({ noImplicitAny: false }), "");
+    assert.strictEqual(
+      await report({ compilerOptions: { noImplicitAny: false } }),
+      "",
+    );
+    // One the config file spells by name rather than by value.
+    assert.strictEqual(
+      await report({ noImplicitAny: false, module: "esnext", lib: ["es2022"] }),
+      "",
+    );
+  });
+
+  it("should say an option written in the plugin is not one", async () => {
+    write({
+      "tsconfig.json": { include: ["*.ts"] },
+      "fine.ts": "export const fine = 1;\n",
+    });
+
+    assert.match(
+      await report({ compilerOptions: { bogus: true } }),
+      /tsconfig\.json: error TS5023: Unknown compiler option 'bogus'/u,
+    );
+  });
+
+  it("should say where the config file is wrong", async () => {
+    write({
+      "tsconfig.json":
+        '{\n  "compilerOptions": {\n    "bogus": true\n  },\n  "include": ["*.ts"]\n}\n',
+      "fine.ts": "export const fine = 1;\n",
+    });
+
+    assert.match(
+      await report({ strict: false }),
+      /tsconfig\.json:3:5 - error TS5023/u,
+    );
+
+    write({ "tsconfig.json": '{\n  "include": ["*.ts"\n}\n' });
+
+    assert.match(
+      await report({ strict: false }),
+      /tsconfig\.json:3:1 - error TS1005/u,
+    );
+  });
+
+  it("should say the config file named is not there", async () => {
+    write({ "fine.ts": "export const fine = 1;\n" });
+
+    assert.match(
+      await report({ configFile: "tsconfig.nowhere.json" }),
+      /TS5083: Cannot read file .*tsconfig\.nowhere\.json/u,
+    );
+  });
+
+  it("should not report JavaScript webpack writes as written over", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { allowJs: true, skipLibCheck: true },
+        include: ["*.js"],
+      },
+    });
+
+    // TS5055, which only a compiler that writes has to say.
+    assert.strictEqual(await report(), "");
+  });
+
+  it("should check every project of a solution it is asked to build", async () => {
+    writeSolution();
+
+    assert.strictEqual(await report(), "");
+
+    const found = await report({ build: true });
+
+    assert.match(found, /app\/src\/index\.ts:3:14 - error TS2322/u);
+    assert.strictEqual(existsSync(join(context, "lib/dist/index.d.ts")), true);
+    assert.strictEqual(existsSync(join(context, "lib/dist/index.js")), false);
+  });
+
+  it("should report an error of a project once, however many read it", async () => {
+    writeSolution();
+    write({ "lib/src/index.ts": "export const shared: number = 'one';\n" });
+
+    const found = await report({ build: true, mode: "readonly" });
+
+    assert.strictEqual(
+      found.match(/lib\/src\/index\.ts:1:14 - error/gu).length,
+      1,
+    );
+  });
+
+  it("should write nothing of a solution it is asked to keep to itself", async () => {
+    writeSolution();
+
+    assert.match(await report({ build: true, mode: "readonly" }), /TS2322/u);
+    assert.deepStrictEqual(readdirSync(join(context, "lib")), [
+      "src",
+      "tsconfig.json",
+    ]);
+  });
+
+  it("should write what the compiler emits where the references are wanted", async () => {
+    writeSolution();
+    await report({ build: true, mode: "write-references" });
+
+    assert.strictEqual(existsSync(join(context, "lib/dist/index.d.ts")), true);
+    assert.strictEqual(existsSync(join(context, "lib/dist/index.js")), true);
+  });
+
+  it("should leave alone a declaration that says the same", async () => {
+    writeSolution();
+    await report({ build: true });
+
+    const file = join(context, "lib/dist/index.d.ts");
+    const { mtimeMs } = statSync(file);
+
+    assert.match(readFileSync(file, "utf8"), /shared: number/u);
+
+    await report({ build: true });
+
+    assert.strictEqual(statSync(file).mtimeMs, mtimeMs);
+  });
+
+  it("should write the declarations of a program that is not a solution", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { skipLibCheck: true },
+        include: ["*.ts"],
+      },
+      "ok.ts": "export const ok = 1;\n",
+    });
+
+    assert.strictEqual(
+      await report({ mode: "write-dts", outDir: "written" }),
+      "",
+    );
+    assert.deepStrictEqual(readdirSync(join(context, "written")), ["ok.d.ts"]);
+  });
+
+  it("should report a project of the solution that is not there", async () => {
+    write({
+      "fine.ts": "export const fine = 1;\n",
+      "tsconfig.json": { files: [], references: [{ path: "./nowhere" }] },
+    });
+
+    assert.match(await report({ build: true }), /TS6053: .*nowhere/u);
+  });
+
+  it("should watch what a project holds and not what the build writes", async () => {
+    writeSolution();
+
+    const { compilation } = await start({ build: true }).runAsync();
+    const directories = [...compilation.contextDependencies];
+
+    assert.ok(
+      [...compilation.fileDependencies].includes(
+        join(context, "lib/src/index.ts"),
+      ),
+    );
+    assert.ok(directories.includes(join(context, "lib", "src")));
+    assert.ok(directories.includes(join(context, "app", "src")));
+    assert.ok(!directories.includes(join(context, "lib")));
+    assert.ok(!directories.includes(context));
+  });
+
+  it("should check a file that appears beside `node_modules`", async () => {
+    write({
+      "node_modules/some/index.js": "",
+      "tsconfig.json": {
+        compilerOptions: { skipLibCheck: true },
+        // eslint-disable-next-line no-template-curly-in-string
+        include: ["${configDir}/src/**/*.ts", "typed.d.ts"],
+      },
+      "typed.d.ts": "declare const typed: number;\n",
+      "src/fine.ts": "export const fine = 1;\n",
+    });
+
+    let written = false;
+
+    await new Promise((resolve, reject) => {
+      watch = start().watch({}, (err, stats) => {
+        if (err) {
+          reject(err);
+        } else if (!written) {
+          written = true;
+          setTimeout(() => {
+            write({ "src/wrong.ts": "export const wrong: string = 1;\n" });
+          }, 500);
+        } else if (stats.hasErrors()) {
+          assert.match(stats.compilation.errors[0].message, /wrong\.ts/u);
+          resolve();
+        }
+      });
+    });
+  });
+
+  it("should follow a watched solution as it changes", async () => {
+    writeSolution();
+
+    const steps = [
+      {
+        // An error the last build did not have, in the project read by another.
+        change: {
+          "lib/src/index.ts": "export const shared: string = 'one';\n",
+        },
+        done: (stats) => !stats.hasErrors(),
+      },
+      {
+        // The config file laid over is read again when it changes.
+        change: {
+          "lib/tsconfig.json": {
+            compilerOptions: { ...composite, noUnusedLocals: true },
+            include: ["src"],
+          },
+          "lib/src/index.ts":
+            "const unused = 1;\nexport const shared: string = 'one';\n",
+        },
+        done: (stats) =>
+          stats.hasErrors() &&
+          /TS6133/u.test(stats.compilation.errors[0].message),
+      },
+      {
+        // The project no longer referenced is no longer checked.
+        change: {
+          "app/src/index.ts": "export const right = 1;\n",
+          "app/tsconfig.json": {
+            compilerOptions: composite,
+            include: ["src/**/*"],
+          },
+          "tsconfig.json": {
+            files: [],
+            references: [{ path: "./app/tsconfig.json" }],
+          },
+        },
+        done: (stats) => !stats.hasErrors(),
+      },
+    ];
+
+    await new Promise((resolve, reject) => {
+      let step = -1;
+
+      watch = start({ build: true }).watch({}, (err, stats) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+
+        if (step >= 0 && !steps[step].done(stats)) return;
+
+        if (step === -1) assert.strictEqual(stats.hasErrors(), true);
+
+        step++;
+
+        if (step === steps.length) {
+          resolve();
+          return;
+        }
+
+        const { change } = steps[step];
+
+        setTimeout(() => write(change), 500);
+      });
+    });
+  });
+});

@@ -73,3 +73,14 @@ export function getSchemas(): {
  * @returns {EXPECTED_ANY} the options TypeScript itself understands
  */
 export function getTypeScriptOptions(options: Options): EXPECTED_ANY;
+/**
+ * What a mode writes, and what it has to ask the compiler for so that there is
+ * something to write. A check reports rather than builds, so nothing is written
+ * unless a mode says otherwise.
+ * @param {Options} options options
+ * @returns {{ compilerOptions: EXPECTED_ANY, keeps: (file: string) => boolean }} what to ask for, and what to let through
+ */
+export function writing(options: Options): {
+  compilerOptions: EXPECTED_ANY;
+  keeps: (file: string) => boolean;
+};

@@ -17,7 +17,7 @@
 
 This plugin runs linters, type checkers and other diagnostic tools over your sources during the webpack build and reports what they find as webpack errors and warnings.
 
-It replaces `eslint-webpack-plugin` and `stylelint-webpack-plugin`: one plugin, one place to configure how problems are reported, and one pass over your project. Today it runs [`ESLint`](https://eslint.org/), [`Stylelint`](https://stylelint.io/), [`oxlint`](https://oxc.rs/docs/guide/usage/linter.html), [`Biome`](https://biomejs.dev/) and [`TypeScript`](https://www.typescriptlang.org/); more linters and diagnostic tools are meant to be added the same way.
+It replaces `eslint-webpack-plugin`, `stylelint-webpack-plugin` and `fork-ts-checker-webpack-plugin`: one plugin, one place to configure how problems are reported, and one pass over your project. Today it runs [`ESLint`](https://eslint.org/), [`Stylelint`](https://stylelint.io/), [`oxlint`](https://oxc.rs/docs/guide/usage/linter.html), [`Biome`](https://biomejs.dev/) and [`TypeScript`](https://www.typescriptlang.org/); more linters and diagnostic tools are meant to be added the same way.
 
 ## Getting Started
 
@@ -938,11 +938,14 @@ takes the place of [`threads`](#threads), and is kept open while webpack
 watches: a rebuild tells it which files webpack saw change. Diagnostics are
 printed by TypeScript's own formatter, as `tsc --pretty` prints them.
 
-It checks the project as its config file describes it, so [`build`](#build), a
-[`mode`](#mode) that writes, and compiler options written in the plugin are
-reported as unsupported rather than ignored. Compiler options belong in the
-`tsconfig.json` instead; `build` and a writing `mode` have no TypeScript 7
-counterpart.
+Every option of the check works as it does on earlier versions, but for these:
+
+| Option                | Under TypeScript 7                                                                                                                                                                          |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`build`](#build)     | Checks every referenced project, each against the sources of the ones it references, so nothing has to be written first. `mode: "readonly"` loses nothing here.                             |
+| [`mode`](#mode)       | `write-dts` and `write-references` write no `.tsbuildinfo`, which TypeScript's API has no way to write, and `write-tsbuildinfo` is reported as unsupported. A `tsc -b` of your own does it. |
+| [`cache`](#cache)     | Nothing is kept between runs, for the same reason.                                                                                                                                          |
+| [`threads`](#threads) | Not used: the compiler is a process of its own.                                                                                                                                             |
 
 Over 600 files, a one-shot build with the check took 1.2–1.3 s on TypeScript
 7.1, against 3.8 s on TypeScript 6 without its saved state and 2.0–2.1 s with it.
@@ -1336,59 +1339,154 @@ Over a generated 300-file project, three runs of each:
 The time is the same within the run-to-run spread; the memory is not, and that
 is the thread rather than anything clever.
 
+**It works on TypeScript 7, which that plugin does not.** TypeScript 7 has no
+compiler API in JavaScript, and `fork-ts-checker-webpack-plugin@9.2.4` fails on
+it with `typescript.readConfigFile is not a function`. Here
+[TypeScript 7.1 and later](#typescript-7) is checked through the API it ships.
+
 **It is a drop-in, and was checked as one** against a project neither of us
 wrote — the `fork-ts-checker-webpack-plugin` example that `ts-loader` ships,
 which is React and TSX through `ts-loader`. Swapping the plugin for
 `{ use: "typescript" }` and nothing else reported the same `TS2322` at the same
-line and column. Four things to expect while doing it:
+line and column.
 
-- **Set `transpileOnly: true` on `ts-loader`.** `ts-loader` turns it on by
-  itself when it sees `ForkTsCheckerWebpackPlugin` in the config, so a config
-  that never wrote it starts type checking the whole program inside the build
-  again once that plugin is gone — next to the check, which does the same work
-  — and reports every type error twice. Over 859 files of React and SCSS, with
-  typed ESLint and Stylelint beside it, writing it took a cold build from
-  24.5–25.2 s and 1.56 GB to 19.1–19.2 s and 1.3–1.4 GB, where the build with
-  that plugin took 17.6–20.3 s and 1.28–1.39 GB before the migration:
+#### Step by step
 
-  ```js
-  module.exports = {
-    module: {
-      rules: [
-        {
-          test: /\.tsx?$/,
-          loader: "ts-loader",
-          options: { transpileOnly: true },
-        },
-      ],
-    },
-  };
-  ```
+1. **Check the versions.** webpack `>= 5.106`, Node.js `>= 22.12` and TypeScript
+   5, 6 or `>= 7.1`. An ESLint in the project has to be 9 or 10 even when no
+   ESLint check is configured: npm resolves an optional peer it can see, so with
+   ESLint 8 it refuses to install without `--legacy-peer-deps`.
 
-- **webpack must be 5.106 or newer**, which is what the plugin requires at all.
-- **`npm` refuses to install alongside ESLint 8.** The `eslint` peer here is
-  optional but ranged `^9 || ^10`, and npm resolves an optional peer it can see,
-  so a project pinned to 8 needs its ESLint updated — or
-  `--legacy-peer-deps` — even when no ESLint check is configured.
-- **`fork-ts-checker-notifier-webpack-plugin` has nothing to listen to.** It taps
-  that plugin's own hooks, so it goes when that plugin does.
+2. **Swap the package.**
 
-| `fork-ts-checker-webpack-plugin`    | Here                                                                                                                                                                                                                                                                     |
-| :---------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `async`                             | Not an option: the check runs on a worker thread while webpack builds ([`threads`](#threads)), and a check the compilation carries nothing of — [`reportAs`](#reportas) `"log"` or `false`, with no `outputReport` — is run after a watch rebuild rather than during it. |
-| `typescript.configFile`             | `configFile`, in the entry — see [the TypeScript check](#typescript).                                                                                                                                                                                                    |
-| `typescript.context`                | [`context`](#context), the plugin's own.                                                                                                                                                                                                                                 |
-| `typescript.build`                  | [`build`](#build).                                                                                                                                                                                                                                                       |
-| `typescript.configOverwrite`        | [`compilerOptions`](#compileroptions), or any compiler option written at the top of the entry.                                                                                                                                                                           |
-| `typescript.typescriptPath`         | [`typescriptPath`](#typescriptpath).                                                                                                                                                                                                                                     |
-| `typescript.mode`                   | [`mode`](#mode). The same four values, and the same meaning; the default under `build` is `write-dts` rather than `write-tsbuildinfo`, because a referenced project is read through the declarations it publishes.                                                       |
-| `typescript.memoryLimit`, `profile` | Nothing to set — the check is not a forked process.                                                                                                                                                                                                                      |
-| `skipLibCheck: true`, forced        | Whatever the config file says. Write [`skipLibCheck: true`](#typescript) in the entry to skip type checking declaration files the way that plugin does.                                                                                                                  |
-| `typescript.diagnosticOptions`      | [`diagnosticOptions`](#diagnosticoptions), spelled the same way. Every kind is reported here unless you turn one off; there, only `semantic` is on to begin with.                                                                                                        |
-| `issue.include`, `issue.exclude`    | [`ignoreDiagnostics`](#ignorediagnostics), which takes the same match of a file, a code and a severity, or a function of your own. It says what to leave out, so an `include` is written as the `exclude` of everything else.                                            |
-| `formatter`                         | [`formatter`](#formatter). Unset, TypeScript's own formatter is used, with color and the source line.                                                                                                                                                                    |
-| `logger`                            | Webpack's logger is what the plugin writes to; `reportAs: "log"` is what sends results there rather than onto the compilation.                                                                                                                                           |
-| `devServer`                         | Nothing to set: results reach the compilation, so a dev server overlays them, and `reportAs: "log"` keeps them off it.                                                                                                                                                   |
+   ```console
+   npm uninstall fork-ts-checker-webpack-plugin
+   npm install diagnostics-webpack-plugin --save-dev
+   ```
+
+3. **Set `transpileOnly: true` on `ts-loader`.** `ts-loader` turns it on by
+   itself when it sees `ForkTsCheckerWebpackPlugin` in the config, so a config
+   that never wrote it starts type checking the whole program inside the build
+   again once that plugin is gone — next to the check, which does the same work
+   — and reports every type error twice. Over 859 files of React and SCSS, with
+   typed ESLint and Stylelint beside it, writing it took a cold build from
+   24.5–25.2 s and 1.56 GB to 19.1–19.2 s and 1.3–1.4 GB, where the build with
+   that plugin took 17.6–20.3 s and 1.28–1.39 GB before the migration:
+
+   ```js
+   module.exports = {
+     module: {
+       rules: [
+         {
+           test: /\.tsx?$/,
+           loader: "ts-loader",
+           options: { transpileOnly: true },
+         },
+       ],
+     },
+   };
+   ```
+
+4. **Move the options**, by the table below. To report exactly what that plugin
+   does by default, write its defaults down:
+
+   ```js
+   new DiagnosticsPlugin({
+     checks: [
+       {
+         use: "typescript",
+         skipLibCheck: true,
+         diagnosticOptions: {
+           syntactic: false,
+           declaration: false,
+           global: false,
+         },
+       },
+     ],
+   });
+   ```
+
+5. **Moving to TypeScript 7 as well?** Do it after the swap, so that one change
+   is looked at at a time. `ts-loader` 10 requires TypeScript 7.1, and
+   `ts-loader` 9 is for the versions before it. To check with TypeScript 7 while
+   the loader stays on an earlier one, install it under another name and point
+   the check at it:
+
+   ```console
+   npm install typescript7@npm:typescript@7 --save-dev
+   ```
+
+   ```js
+   new DiagnosticsPlugin({
+     checks: [
+       {
+         use: "typescript",
+         typescriptPath: path.dirname(
+           require.resolve("typescript7/package.json"),
+         ),
+       },
+     ],
+   });
+   ```
+
+#### Where each option went
+
+| `fork-ts-checker-webpack-plugin`    | Here                                                                                                                                                                                                                                                    |
+| :---------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `async`                             | Not an option, see [what works differently](#what-works-differently).                                                                                                                                                                                   |
+| `typescript.configFile`             | [`configFile`](#configfile-2), in the entry.                                                                                                                                                                                                            |
+| `typescript.context`                | None. Files are found from the folder of the config file; to keep one elsewhere, put a `tsconfig.json` that `extends` it in the project.                                                                                                                |
+| `typescript.build`                  | [`build`](#build).                                                                                                                                                                                                                                      |
+| `typescript.mode`                   | [`mode`](#mode), the same four values. The default under `build` is `write-dts` rather than `write-tsbuildinfo`, because a referenced project is read through the declarations it publishes. [TypeScript 7](#typescript-7) cannot write `.tsbuildinfo`. |
+| `typescript.configOverwrite`        | [`compilerOptions`](#compileroptions) for its `compilerOptions`. For `include`, `exclude`, `files`, `references` or `extends`, write a config file that `extends` yours and name it in `configFile`.                                                    |
+| `typescript.diagnosticOptions`      | [`diagnosticOptions`](#diagnosticoptions), spelled the same way. Every kind is reported here unless you turn one off; there, only `semantic` is on to begin with.                                                                                       |
+| `typescript.typescriptPath`         | [`typescriptPath`](#typescriptpath).                                                                                                                                                                                                                    |
+| `typescript.memoryLimit`, `profile` | Nothing to set — the check is not a forked process.                                                                                                                                                                                                     |
+| `skipLibCheck: true`, forced        | Whatever the config file says. Write [`skipLibCheck: true`](#typescript) in the entry to skip type checking declaration files the way that plugin does.                                                                                                 |
+| `issue.exclude`                     | [`ignoreDiagnostics`](#ignorediagnostics), which takes the same match of a file, a code and a severity, a list of them, or a function. A list holds matches only: put a function you had in a list into one function.                                   |
+| `issue.include`                     | [`ignoreDiagnostics`](#ignorediagnostics) turned around: a function answering `true` for everything else, as below.                                                                                                                                     |
+| `formatter`                         | [`formatter`](#formatter), if it is a function; it is handed every result at once rather than one issue. `"basic"` and `"codeframe"` have no counterpart and change nothing: TypeScript's own formatter is used, with color and the source line.        |
+| `logger`                            | Webpack's logger is what the plugin writes to; `reportAs: "log"` is what sends results there rather than onto the compilation.                                                                                                                          |
+| `devServer: false`                  | `reportAs: "log"`. Otherwise results reach the compilation, so a dev server overlays them.                                                                                                                                                              |
+
+An `include` and an `exclude` together become one function:
+
+```diff
+-new ForkTsCheckerWebpackPlugin({
+-  issue: {
+-    include: [{ file: "**/src/**/*" }],
+-    exclude: [{ file: "**/*.spec.ts" }],
+-  },
+-});
++new DiagnosticsPlugin({
++  checks: [
++    {
++      use: "typescript",
++      // What is of no file in particular is kept, as it is there.
++      ignoreDiagnostics: ({ file }) =>
++        file !== undefined &&
++        (!/[\\/]src[\\/]/.test(file) || file.endsWith(".spec.ts")),
++    },
++  ],
++});
+```
+
+#### What works differently
+
+- **A rebuild waits for the check.** That plugin sets `async` in development, so
+  webpack is done first and type errors follow. Here the check runs beside the
+  build on a thread or a process of its own, and its results are part of the
+  compilation. To have a watch rebuild not wait, set
+  [`reportAs: "log"`](#reportas): the check runs once the rebuild is over and is
+  written to webpack's logger, which a dev server does not overlay.
+- **There are no plugin hooks.** `getCompilerHooks` and its `start`, `waiting`,
+  `canceled`, `error` and `issues` have no counterpart. `ignoreDiagnostics` and
+  `formatter` cover what `issues` is mostly tapped for, and
+  `fork-ts-checker-notifier-webpack-plugin`, which taps them, goes when that
+  plugin does.
+- **Options are read from the webpack configuration only.** A
+  `.fork-ts-checkerrc`, a `fork-ts-checker.config.js` or a `fork-ts-checker`
+  field in `package.json` is not looked for, so move what it holds.
 
 Running it next to a linter is one plugin rather than two, with one place to say
 how what they find is reported:

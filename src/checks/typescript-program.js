@@ -715,4 +715,4 @@ function describe(ts, diagnostic) {
   };
 }
 
-export { check, describe, getHeld, getSchemas, getTypeScriptOptions };
+export { check, describe, getHeld, getSchemas, getTypeScriptOptions, writing };
