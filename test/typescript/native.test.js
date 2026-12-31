@@ -52,7 +52,7 @@ describe("typescript 7", () => {
 
   it("should give compilers sharing the process one run at a time", async () => {
     const context = join(import.meta.dirname, "fixtures", "good");
-    const options = { context };
+    const options = { context, cache: false };
     const native = startNative(await loadNative(typescriptPath), options);
     /** @type {string[]} */
     const order = [];
@@ -148,6 +148,7 @@ describe("typescript 7", () => {
   it("should say what it cannot do rather than ignore it", async () => {
     const stats = await pack("bad", {
       typescriptPath,
+      build: true,
       mode: "write-tsbuildinfo",
     }).runAsync();
     const [{ message }] = stats.compilation.errors;

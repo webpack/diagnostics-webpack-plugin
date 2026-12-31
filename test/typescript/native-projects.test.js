@@ -251,6 +251,156 @@ describe("typescript 7 projects", () => {
     assert.deepStrictEqual(readdirSync(join(context, "written")), ["ok.d.ts"]);
   });
 
+  it("should start a later run from what the last one kept", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { skipLibCheck: true },
+        include: ["src"],
+      },
+      "src/first.ts": "export const first: number = 1;\n",
+      "src/(group)/second.ts":
+        'import { first } from "../first.js";\n\nexport const second: number = first;\n',
+    });
+
+    const cacheLocation = join(context, "state");
+    const options = { cacheLocation, strict: true, lib: ["es2022", "dom"] };
+
+    assert.strictEqual(await report(options), "");
+
+    const [state] = readdirSync(cacheLocation);
+
+    assert.match(state, /\.tsbuildinfo$/u);
+
+    // A file the change did not touch is what it breaks.
+    write({ "src/first.ts": "export const first: string = 'one';\n" });
+
+    const found = await report(options);
+
+    assert.match(found, /second\.ts:3:14 - error TS2322/u);
+    // An error stands for as long as nothing fixes it.
+    assert.strictEqual(await report(options), found);
+    assert.deepStrictEqual(readdirSync(cacheLocation), [state]);
+
+    write({ "src/first.ts": "export const first: number = 2;\n" });
+
+    assert.strictEqual(await report(options), "");
+  });
+
+  it("should report the same with the cache and without it", async () => {
+    write({
+      "tsconfig.json": {
+        compilerOptions: { declaration: true, skipLibCheck: true },
+        include: ["src"],
+      },
+      "src/types.ts":
+        "export const wrong: string = 1;\nexport const long: { a: { b: string } } = { a: { b: 1 } };\n",
+      "src/declared.ts":
+        "export default class {\n  static y = class {\n    private z = 1;\n  };\n}\n",
+    });
+
+    const sorted = (text) => text.split("\n").toSorted();
+
+    for (const change of [
+      {},
+      // Nothing but what its declarations say.
+      { "src/types.ts": "export const right = 1;\n" },
+      // `tsc` says no more than this, though there is more to say.
+      {
+        "src/types.ts": "export const wrong: string = 1;\n",
+        "src/syntax.ts": "export const = 1;\n",
+      },
+    ]) {
+      write(change);
+
+      const found = await report();
+
+      assert.match(found, /TS\d+/u);
+      assert.deepStrictEqual(
+        sorted(found),
+        sorted(await report({ cache: false })),
+      );
+    }
+  });
+
+  it("should check without a state where a command line cannot say the options", async () => {
+    write({
+      "tsconfig.json": { include: ["*.ts"] },
+      "aliased.ts": 'export { away } from "@/away.js";\n',
+      "away.ts": "export const away: string = 1;\n",
+    });
+
+    const cacheLocation = join(context, "state");
+
+    assert.match(
+      await report({
+        cacheLocation,
+        compilerOptions: { paths: { "@/*": ["./*"] } },
+      }),
+      /away\.ts:1:14 - error TS2322/u,
+    );
+    assert.strictEqual(existsSync(cacheLocation), false);
+  });
+
+  it("should write only what a build is resumed from", async () => {
+    write({
+      "tsconfig.json": { compilerOptions: composite, include: ["src"] },
+      "src/index.ts": "export const fine = 1;\n",
+    });
+
+    assert.strictEqual(await report({ mode: "write-tsbuildinfo" }), "");
+    assert.strictEqual(existsSync(join(context, "tsconfig.tsbuildinfo")), true);
+    assert.strictEqual(existsSync(join(context, "dist")), false);
+
+    write({
+      "lib/tsconfig.json": { compilerOptions: composite, include: ["src"] },
+      "lib/src/index.ts": "export const lib = 1;\n",
+      "tsconfig.json": {
+        compilerOptions: composite,
+        include: ["src"],
+        references: [{ path: "./lib" }],
+      },
+    });
+
+    assert.match(
+      await report({ mode: "write-tsbuildinfo" }),
+      /cannot be used under it with project references/u,
+    );
+  });
+
+  it("should write the state of a solution, but not where options are overridden", async () => {
+    writeSolution();
+
+    const state = join(context, "lib/tsconfig.tsbuildinfo");
+
+    assert.match(await report({ build: true, strict: true }), /TS2322/u);
+    assert.strictEqual(existsSync(join(context, "lib/dist/index.d.ts")), true);
+    assert.strictEqual(existsSync(state), false);
+
+    const found = await report({ build: true });
+
+    assert.match(found, /TS2322/u);
+    assert.strictEqual(existsSync(state), true);
+    // Up to date but for the error, which stands.
+    assert.strictEqual(await report({ build: true }), found);
+  });
+
+  it("should build a solution holding a project that emits nothing", async () => {
+    writeSolution();
+    write({
+      "tsconfig.json": {
+        files: [],
+        references: [{ path: "./lib" }, { path: "./quiet" }],
+      },
+      "quiet/tsconfig.json": {
+        compilerOptions: { noEmit: true, skipLibCheck: true },
+        include: ["*.ts"],
+      },
+      "quiet/index.ts": "export const wrong: string = 1;\n",
+    });
+
+    assert.match(await report({ build: true }), /quiet\/index\.ts:1:14/u);
+  });
+
   it("should report a project of the solution that is not there", async () => {
     write({
       "fine.ts": "export const fine = 1;\n",

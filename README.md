@@ -940,15 +940,25 @@ printed by TypeScript's own formatter, as `tsc --pretty` prints them.
 
 Every option of the check works as it does on earlier versions, but for these:
 
-| Option                | Under TypeScript 7                                                                                                                                                                          |
-| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`build`](#build)     | Checks every referenced project, each against the sources of the ones it references, so nothing has to be written first. `mode: "readonly"` loses nothing here.                             |
-| [`mode`](#mode)       | `write-dts` and `write-references` write no `.tsbuildinfo`, which TypeScript's API has no way to write, and `write-tsbuildinfo` is reported as unsupported. A `tsc -b` of your own does it. |
-| [`cache`](#cache)     | Nothing is kept between runs, for the same reason.                                                                                                                                          |
-| [`threads`](#threads) | Not used: the compiler is a process of its own.                                                                                                                                             |
+| Option                | Under TypeScript 7                                                                                                                                                                                                                                                                                               |
+| :-------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`build`](#build)     | Checks every referenced project, each against the sources of the ones it references, so nothing has to be written first. `mode: "readonly"` loses nothing here.                                                                                                                                                  |
+| [`mode`](#mode)       | `write-tsbuildinfo` is reported as unsupported with `build` or project references, and so are compiler options only a config file can hold, such as `paths`. `write-dts` and `write-references` write a `.tsbuildinfo` only with `build`, on the first build, and with no compiler option written in the plugin. |
+| [`cache`](#cache)     | Kept by `tsc`, run next to the API, and used by watch rebuilds as well. Not kept with `build` or project references, nor with compiler options only a config file can hold.                                                                                                                                      |
+| [`threads`](#threads) | Not used: the compiler is a process of its own.                                                                                                                                                                                                                                                                  |
 
-Over 600 files, a one-shot build with the check took 1.2–1.3 s on TypeScript
-7.1, against 3.8 s on TypeScript 6 without its saved state and 2.0–2.1 s with it.
+The API writes no state and checks the whole project again after every change,
+so TypeScript's own `tsc` runs beside it: it keeps the state and says which
+files have an error, and the API is asked only about those. Over 1,500 files
+that take TypeScript a while to check, on four cores:
+
+|                          | API alone | With `tsc` beside it |
+| :----------------------- | :-------- | :------------------- |
+| First build              | 5.3 s     | 2.7 s                |
+| Later build              | 5.4 s     | 0.9–1.0 s            |
+| Edit to report, watching | 4.5 s     | 0.6–0.8 s            |
+
+`cache: false` leaves the check to the API alone.
 
 ### `typescriptPath`
 
@@ -1431,23 +1441,23 @@ line and column.
 
 #### Where each option went
 
-| `fork-ts-checker-webpack-plugin`    | Here                                                                                                                                                                                                                                                    |
-| :---------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `async`                             | Not an option, see [what works differently](#what-works-differently).                                                                                                                                                                                   |
-| `typescript.configFile`             | [`configFile`](#configfile-2), in the entry.                                                                                                                                                                                                            |
-| `typescript.context`                | None. Files are found from the folder of the config file; to keep one elsewhere, put a `tsconfig.json` that `extends` it in the project.                                                                                                                |
-| `typescript.build`                  | [`build`](#build).                                                                                                                                                                                                                                      |
-| `typescript.mode`                   | [`mode`](#mode), the same four values. The default under `build` is `write-dts` rather than `write-tsbuildinfo`, because a referenced project is read through the declarations it publishes. [TypeScript 7](#typescript-7) cannot write `.tsbuildinfo`. |
-| `typescript.configOverwrite`        | [`compilerOptions`](#compileroptions) for its `compilerOptions`. For `include`, `exclude`, `files`, `references` or `extends`, write a config file that `extends` yours and name it in `configFile`.                                                    |
-| `typescript.diagnosticOptions`      | [`diagnosticOptions`](#diagnosticoptions), spelled the same way. Every kind is reported here unless you turn one off; there, only `semantic` is on to begin with.                                                                                       |
-| `typescript.typescriptPath`         | [`typescriptPath`](#typescriptpath).                                                                                                                                                                                                                    |
-| `typescript.memoryLimit`, `profile` | Nothing to set — the check is not a forked process.                                                                                                                                                                                                     |
-| `skipLibCheck: true`, forced        | Whatever the config file says. Write [`skipLibCheck: true`](#typescript) in the entry to skip type checking declaration files the way that plugin does.                                                                                                 |
-| `issue.exclude`                     | [`ignoreDiagnostics`](#ignorediagnostics), which takes the same match of a file, a code and a severity, a list of them, or a function. A list holds matches only: put a function you had in a list into one function.                                   |
-| `issue.include`                     | [`ignoreDiagnostics`](#ignorediagnostics) turned around: a function answering `true` for everything else, as below.                                                                                                                                     |
-| `formatter`                         | [`formatter`](#formatter), if it is a function; it is handed every result at once rather than one issue. `"basic"` and `"codeframe"` have no counterpart and change nothing: TypeScript's own formatter is used, with color and the source line.        |
-| `logger`                            | Webpack's logger is what the plugin writes to; `reportAs: "log"` is what sends results there rather than onto the compilation.                                                                                                                          |
-| `devServer: false`                  | `reportAs: "log"`. Otherwise results reach the compilation, so a dev server overlays them.                                                                                                                                                              |
+| `fork-ts-checker-webpack-plugin`    | Here                                                                                                                                                                                                                                              |
+| :---------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `async`                             | Not an option, see [what works differently](#what-works-differently).                                                                                                                                                                             |
+| `typescript.configFile`             | [`configFile`](#configfile-2), in the entry.                                                                                                                                                                                                      |
+| `typescript.context`                | None. Files are found from the folder of the config file; to keep one elsewhere, put a `tsconfig.json` that `extends` it in the project.                                                                                                          |
+| `typescript.build`                  | [`build`](#build).                                                                                                                                                                                                                                |
+| `typescript.mode`                   | [`mode`](#mode), the same four values. The default under `build` is `write-dts` rather than `write-tsbuildinfo`, because a referenced project is read through the declarations it publishes. [TypeScript 7](#typescript-7) has limits of its own. |
+| `typescript.configOverwrite`        | [`compilerOptions`](#compileroptions) for its `compilerOptions`. For `include`, `exclude`, `files`, `references` or `extends`, write a config file that `extends` yours and name it in `configFile`.                                              |
+| `typescript.diagnosticOptions`      | [`diagnosticOptions`](#diagnosticoptions), spelled the same way. Every kind is reported here unless you turn one off; there, only `semantic` is on to begin with.                                                                                 |
+| `typescript.typescriptPath`         | [`typescriptPath`](#typescriptpath).                                                                                                                                                                                                              |
+| `typescript.memoryLimit`, `profile` | Nothing to set — the check is not a forked process.                                                                                                                                                                                               |
+| `skipLibCheck: true`, forced        | Whatever the config file says. Write [`skipLibCheck: true`](#typescript) in the entry to skip type checking declaration files the way that plugin does.                                                                                           |
+| `issue.exclude`                     | [`ignoreDiagnostics`](#ignorediagnostics), which takes the same match of a file, a code and a severity, a list of them, or a function. A list holds matches only: put a function you had in a list into one function.                             |
+| `issue.include`                     | [`ignoreDiagnostics`](#ignorediagnostics) turned around: a function answering `true` for everything else, as below.                                                                                                                               |
+| `formatter`                         | [`formatter`](#formatter), if it is a function; it is handed every result at once rather than one issue. `"basic"` and `"codeframe"` have no counterpart and change nothing: TypeScript's own formatter is used, with color and the source line.  |
+| `logger`                            | Webpack's logger is what the plugin writes to; `reportAs: "log"` is what sends results there rather than onto the compilation.                                                                                                                    |
+| `devServer: false`                  | `reportAs: "log"`. Otherwise results reach the compilation, so a dev server overlays them.                                                                                                                                                        |
 
 An `include` and an `exclude` together become one function:
 

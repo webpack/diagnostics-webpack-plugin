@@ -74,6 +74,21 @@ export function getSchemas(): {
  */
 export function getTypeScriptOptions(options: Options): EXPECTED_ANY;
 /**
+ * Where the state of a program is written between runs, so that a build
+ * after this one type checks what changed since rather than everything: one
+ * file for each config file and the options it is read with, under the
+ * check's `cacheLocation`.
+ * @param {Options} options options
+ * @param {string} configFile the config file
+ * @param {EXPECTED_ANY} compilerOptions what the program is built with
+ * @returns {string | undefined} the file, or nothing where the cache is off
+ */
+export function stateFileFor(
+  options: Options,
+  configFile: string,
+  compilerOptions: EXPECTED_ANY,
+): string | undefined;
+/**
  * What a mode writes, and what it has to ask the compiler for so that there is
  * something to write. A check reports rather than builds, so nothing is written
  * unless a mode says otherwise.

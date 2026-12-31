@@ -1,6 +1,7 @@
 // eslint-disable-next-line jsdoc/reject-any-type
 /** @typedef {any} EXPECTED_ANY */
 
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -9,7 +10,11 @@ import { pathToFileURL } from "node:url";
 
 import { toPosixPath } from "../utils.js";
 
-import { getTypeScriptOptions, writing } from "./typescript-program.js";
+import {
+  getTypeScriptOptions,
+  stateFileFor,
+  writing,
+} from "./typescript-program.js";
 
 /** @typedef {import("../options.js").CheckOptions} Options */
 /**
@@ -53,7 +58,9 @@ async function loadNative(specifier) {
     return undefined;
   }
 
-  const { name, exports } = JSON.parse(readFileSync(manifest, "utf8"));
+  const { name, version, bin, exports } = JSON.parse(
+    readFileSync(manifest, "utf8"),
+  );
 
   if (!exports || !exports["./async"]) return undefined;
 
@@ -65,7 +72,12 @@ async function loadNative(specifier) {
     ),
   );
 
-  return { ...api, createFileSystemLayer };
+  return {
+    ...api,
+    createFileSystemLayer,
+    version,
+    tsc: join(dirname(manifest), bin.tsc),
+  };
 }
 
 /**
@@ -317,26 +329,117 @@ async function changesSince(native, compiler) {
 }
 
 /**
+ * Options as `tsc` takes them on its command line, or nothing where one of
+ * them can only be written in a config file.
+ * @param {{ [option: string]: EXPECTED_ANY }} options the options
+ * @returns {string[] | undefined} the arguments
+ */
+function toArguments(options) {
+  /** @type {string[]} */
+  const args = [];
+
+  for (const [option, value] of Object.entries(options)) {
+    const values = Array.isArray(value) ? value : [value];
+
+    if (
+      values.length === 0 ||
+      values.some(
+        (one) => !["boolean", "number", "string"].includes(typeof one),
+      )
+    ) {
+      return undefined;
+    }
+
+    args.push(`--${option}`, values.join(","));
+  }
+
+  return args;
+}
+
+/**
+ * Runs `tsc`, which keeps its state in a `.tsbuildinfo` and checks on as many
+ * threads as it likes, neither of which the API does. It answers with where
+ * the errors are, and the API is asked what they say.
+ * @param {Native} native the client, and the TypeScript it is one of
+ * @param {string} configFile the config file, whose folder paths are read from
+ * @param {string[]} args what to run it with
+ * @returns {Promise<Set<string> | undefined>} the files it found an error in, or nothing where it did not say
+ */
+function runTsc(native, configFile, args) {
+  const cwd = dirname(configFile);
+
+  return new Promise((settle) => {
+    execFile(
+      process.execPath,
+      [native.loaded.tsc, ...args, "--pretty", "false"],
+      { cwd, maxBuffer: Infinity, windowsHide: true },
+      (error, stdout) => {
+        /** @type {Set<string>} */
+        const files = new Set();
+
+        for (const line of stdout.split(/\r?\n/u)) {
+          // What a message goes on to say is indented under it.
+          if (!/^\S.*error TS\d+:/u.test(line)) continue;
+
+          const placed = /^(.+?)\(\d+,\d+\): error TS\d+:/u.exec(line);
+
+          if (!placed) {
+            settle(undefined);
+
+            return;
+          }
+
+          files.add(keyOf(resolve(cwd, placed[1])));
+        }
+
+        // Failing without an error to show for it is not an answer.
+        settle(error && files.size === 0 ? undefined : files);
+      },
+    );
+  });
+}
+
+/**
  * What one project says, asked kind by kind.
  * @param {EXPECTED_ANY} project the project
  * @param {{ [kind: string]: boolean }} kinds the kinds to ask for
+ * @param {Set<string>=} failing the files `tsc` found an error in, if it said
  * @returns {Promise<NativeDiagnostic[]>} what it found
  */
-async function ask({ program, parsedCommandLine }, kinds) {
-  const { declaration, composite } = parsedCommandLine.options;
-  /** @type {NativeDiagnostic[][]} */
-  const found = await Promise.all([
+async function ask({ program, parsedCommandLine }, kinds, failing) {
+  const [config, options, syntactic] = await Promise.all([
     program.getConfigFileParsingDiagnostics(),
     program.getProgramDiagnostics(),
-    kinds.syntactic ? program.getSyntacticDiagnostics() : [],
-    kinds.global ? program.getGlobalDiagnostics() : [],
+    program.getSyntacticDiagnostics(),
+  ]);
+  const found = [...config, ...options, ...(kinds.syntactic ? syntactic : [])];
+  // `tsc` goes no further than any of these, so it did not say the rest.
+  const said =
+    config.length + options.length + syntactic.length === 0
+      ? failing
+      : undefined;
+
+  if (said && said.size === 0) return found;
+
+  const files =
+    said &&
+    /** @type {string[]} */ (await program.getSourceFileNames()).filter(
+      (file) => said.has(keyOf(file)),
+    );
+  const { declaration, composite } = parsedCommandLine.options;
+  /** @type {NativeDiagnostic[][]} */
+  const rest = await Promise.all([
+    kinds.global && !said ? program.getGlobalDiagnostics() : [],
+    // `tsc` says these only of a project with no other error.
     kinds.declaration && (declaration || composite)
       ? program.getDeclarationDiagnostics()
       : [],
-    kinds.semantic ? program.getSemanticDiagnostics() : [],
+    kinds.semantic && (!files || files.length > 0)
+      ? program.getSemanticDiagnostics(files)
+      : [],
   ]);
 
-  return found.flat();
+  return [...found, ...rest.flat()];
 }
 
 /**
@@ -407,6 +510,80 @@ function describe(native, found) {
 }
 
 /**
+ * What to run `tsc` with next to the API: a solution whose outputs are wanted
+ * is built, and a project is checked from the state the last run of it left.
+ * @param {Native} native the client and what it last saw
+ * @param {Options} options the options the check was configured with
+ * @param {{ configFile: string, open: string[], overrides: { [option: string]: EXPECTED_ANY }, semantic: boolean }} run what is checked, and how
+ * @returns {Promise<string[] | undefined>} the arguments, or nothing where the API is to answer alone
+ */
+async function argumentsFor(
+  native,
+  options,
+  { configFile, open, overrides, semantic },
+) {
+  const { mode, build } = options;
+  const onlyState = mode === "write-tsbuildinfo";
+
+  if (build) {
+    if (onlyState) {
+      throw new Error(
+        'TypeScript 7 builds a solution with its declarations, so `mode: "write-tsbuildinfo"` cannot be used with `build` under it: use `mode: "write-dts"`, which writes both.',
+      );
+    }
+
+    // `tsc -b` takes no other option, and tells what is out of date by time,
+    // which an edit made while the last build was running is wrong about.
+    if (
+      mode === "readonly" ||
+      native.snapshot ||
+      Object.keys(overrides).length > 0
+    ) {
+      return undefined;
+    }
+
+    for (const file of open) {
+      const parsed = await native.api.parseConfigFile(file);
+
+      if (parsed.options.noEmit) return undefined;
+    }
+
+    return [
+      "-b",
+      configFile,
+      "--declaration",
+      ...(mode === "write-references" ? [] : ["--emitDeclarationOnly"]),
+    ];
+  }
+
+  const { projectReferences } = await native.api.parseConfigFile(configFile);
+  const args = toArguments({ ...overrides, noEmit: true, incremental: true });
+  const stateFile = stateFileFor(options, configFile, {
+    ...overrides,
+    typescript: native.loaded.version,
+  });
+
+  // `tsc` reads a referenced project through declarations that may not have
+  // been written, where the API reads its sources.
+  if (!args || (projectReferences && projectReferences.length > 0)) {
+    if (!onlyState) return undefined;
+
+    throw new Error(
+      'TypeScript 7 writes a `.tsbuildinfo` from its command line, so `mode: "write-tsbuildinfo"` cannot be used under it with project references, or with a compiler option that only a config file can hold.',
+    );
+  }
+
+  if (!onlyState && (!stateFile || !semantic)) return undefined;
+
+  return [
+    "-p",
+    configFile,
+    ...args,
+    ...(onlyState ? [] : ["--tsBuildInfoFile", String(stateFile)]),
+  ];
+}
+
+/**
  * One run of `checkNative`, with the snapshot to itself.
  * @param {Native} native the client and what it last saw
  * @param {Options} options the options the check was configured with
@@ -414,12 +591,6 @@ function describe(native, found) {
  * @returns {Promise<Found>} what it found, and what it read to find it
  */
 async function checkOnce(native, options, compiler) {
-  if (options.mode === "write-tsbuildinfo") {
-    throw new Error(
-      'TypeScript 7 offers no way to write a `.tsbuildinfo` through its API, so `mode: "write-tsbuildinfo"` cannot be used with it.',
-    );
-  }
-
   const configFile = findConfigFile(options);
 
   if (!existsSync(configFile)) {
@@ -438,9 +609,12 @@ async function checkOnce(native, options, compiler) {
     options.mode ? options.mode !== "readonly" : options.build,
   );
   const open = await projectsOf(native, configFile, Boolean(options.build));
-  const layer = await layOver(native, open, {
+  const overrides = {
     ...getTypeScriptOptions(options),
     ...options.compilerOptions,
+  };
+  const layer = await layOver(native, open, {
+    ...overrides,
     ...compilerOptions,
   });
   const changes = {
@@ -450,6 +624,21 @@ async function checkOnce(native, options, compiler) {
     }),
   };
   const previous = native.snapshot;
+  const kinds = {
+    syntactic: true,
+    semantic: true,
+    declaration: true,
+    global: true,
+    // A solution is reported whole, as `tsc -b` does.
+    ...(options.build ? {} : options.diagnosticOptions),
+  };
+  const args = await argumentsFor(native, options, {
+    configFile,
+    open,
+    overrides,
+    semantic: kinds.semantic,
+  });
+  const running = args && runTsc(native, configFile, args);
 
   native.snapshot = previous
     ? await previous.update({
@@ -465,14 +654,7 @@ async function checkOnce(native, options, compiler) {
 
   if (previous) await previous.dispose();
 
-  const kinds = {
-    syntactic: true,
-    semantic: true,
-    declaration: true,
-    global: true,
-    // A solution is reported whole, as `tsc -b` does.
-    ...(options.build ? {} : options.diagnosticOptions),
-  };
+  const failing = await running;
   /** @type {NativeDiagnostic[]} */
   const found = [];
   /** @type {Set<string>} */
@@ -488,10 +670,13 @@ async function checkOnce(native, options, compiler) {
     const project = native.snapshot.getConfiguredProject(file);
     const { program, parsedCommandLine } = project;
 
-    found.push(...(await ask(project, kinds)));
+    found.push(...(await ask(project, kinds, failing)));
 
     if (writes) {
-      found.push(...(await emit(program, keeps)));
+      // Built by `tsc -b`, a solution is written already.
+      if (!options.build || !failing) {
+        found.push(...(await emit(program, keeps)));
+      }
 
       const { outDir, declarationDir } = parsedCommandLine.options;
 
