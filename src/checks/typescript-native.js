@@ -732,6 +732,8 @@ async function checkOnce(native, options, compiler) {
     : await native.api.createSnapshot(changes);
   native.open = open;
 
+  if (previous) await previous.dispose();
+
   if (await misses(native, seen.created)) {
     const told = native.snapshot;
 
@@ -747,8 +749,6 @@ async function checkOnce(native, options, compiler) {
 
   for (const file of seen.deleted) native.told.delete(keyOf(file));
   for (const file of seen.created) native.told.add(keyOf(file));
-
-  if (previous) await previous.dispose();
 
   let failing = await running;
 
